@@ -1,0 +1,43 @@
+# OS & Editors
+.DS_Store
+Thumbs.db
+Desktop.ini
+.vscode/
+.idea/
+*.swp
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+env/
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Node / Frontend
+node_modules/
+frontend/dist/
+frontend/.vite/
+*.log
+npm-debug.log*
+pnpm-debug.log*
+
+# Database & Runtime Data
+*.db
+*.db-journal
+*.sqlite
+*.sqlite3
+data/
+downloads/
+logs/
+
+# Binaries & Secrets
+backend/bin/*
+!backend/bin/.gitkeep
+.env
+.env.local
+.env.*.local
