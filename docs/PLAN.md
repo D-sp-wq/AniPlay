@@ -36,7 +36,9 @@
 | Run modules with chroot（root，实验性） | **关** | 对 AniPlay 部署不生效（部署总是在 proot 中运行），而且会让被入侵的模块获得整机 root 权限 |
 | USB disks（root） | 按需 | 以后空间不够时，可挂载 ext4 格式的 U 盘 / 硬盘扩容 |
 
-**手机硬件前提**（开工前确认）：64 位 ARM（arm64，Jellyfin 必需）、内存 ≥ 3GB（建议 4GB）、Android 8+；确认 512GB 是机身存储还是 SD 卡。
+**手机配置**（2026-12-16 确认）：16GB 内存 + 512GB 存储，Android 16（准备升级 Android 17），已 root。满足 homedroid 与 Jellyfin 的要求（64 位、内存 ≥ 3GB、Android 8+）。
+
+> ⚠️ 已 root 的手机做系统更新（OTA）通常会丢失 root，部分机型会更新失败。升级前先按所用 root 工具（Magisk / KernelSU / APatch）的说明准备，升级后重新修补启动镜像，确认 root 与 homedroid 的 root 功能恢复正常。
 
 ---
 
@@ -75,7 +77,7 @@
   - `backend/src/module/network/site/mikan.py`：Mikan 页面与 RSS 解析 → `services/sources/mikan.py`
   - `backend/src/module/parser/analyser/bgm_calendar.py`：Bangumi 每日放送 → `services/bangumi.py`
   - `backend/src/module/downloader/`：下载器抽象基类 + qB 实现 → `services/downloaders/`
-  - `backend/src/module/manager/renamer.py`：通过 qBittorrent 接口重命名 → `services/organizer.py`
+  - `backend/src/module/manager/renamer.py`：重命名规则（番名 / 季 / 集的命名格式） → `services/organizer.py`
 
 ### 只参考思路，禁止复制代码
 - **[ani-rss](https://github.com/wushuo894/ani-rss)**（GPL-2.0，Java）：复制代码会让 AniPlay 也必须改用 GPL 开源；可参考其功能设计与交互。
@@ -109,7 +111,7 @@ flowchart TD
         API --> DB[("SQLite 数据库 /var/lib/aniplay")]
         Sub --> DB
         Parser --> DL["统一下载器接口"]
-        DL --> Org["文件整理模块 (通过 qB 接口改名/移动)"]
+        DL --> Org["文件整理模块 (下载完删除种子，移动并改名到媒体库)"]
     end
 
     subgraph Homedroid ["homedroid 提供的模块（同一台手机）"]
@@ -162,7 +164,11 @@ flowchart TD
   - AniPlay 数据目录：`ANIPLAY_DATA_DIR=/var/lib/aniplay`。**必须放在部署目录 `/srv/<id>` 之外**：homedroid 每次从 git 重新部署（包括自动部署）都会执行 `git clean -fdx`，删除部署目录里所有未提交的文件（包括默认的 `data/` 和 `backend/.env`）。
   - 手机上**不使用 `backend/.env`**：所有 `ANIPLAY_*` 配置（数据目录、代理、qB 密码等）都填在 homedroid 部署的环境变量设置里。
   - 所有路径都是配置项，不写死在代码里；Mac 开发时用本机路径。
-- **文件整理与链接**：homedroid 的 proot 环境里**没有真正的硬链接**（用符号链接模拟），SD 卡 / U 盘（FAT32/exFAT）连模拟都不支持。因此整理文件**优先通过 qBittorrent 接口改名和设置保存位置**（AutoBangumi 的做法，种子可继续做种）；需要自己操作文件时，链接失败回退为复制或移动是**常规路径**，不是异常情况。
+- **做种策略：下载完成即停止做种**（用户决定，2026-12-16，担心运营商对上传限流）：
+  - 下载过程中的上传不做限制（BT 下载时本身会边下边传，无法完全关闭）；设置页保留一个可选的「下载时上传限速」，默认不限。注意 qBittorrent 中限速填 0 表示不限速。
+  - AniPlay 添加种子时为每个种子设置分享率上限 0、做种时间上限 0，作为保险；homedroid 的 qBittorrent 全局默认是无限做种，AniPlay 不修改全局设置，只管自己添加的种子（统一放在 `aniplay` 分类下）。
+  - 下载完成后，AniPlay 立即**删除种子（保留文件）**，再整理文件。
+- **文件整理**：因为不做种，整理时**直接移动并改名**即可，不需要硬链接。下载目录 `/media/Downloads` 与媒体库 `/media/Anime` 在同一个文件系统上，移动只是改名，瞬间完成、不占额外空间。这也避开了 homedroid 的 proot 环境里没有真正硬链接的问题。跨文件系统时（例如以后媒体库放到 U 盘）自动改为复制后删除原文件。
 - **手机上的 Python 依赖**：手机上的 Alpine Linux 使用 musl，新增依赖前要确认有 `musllinux` 的 arm64 预编译包，避免在手机上编译。`pydantic-core` 已确认有；其余依赖在 1.2 冒烟测试中验证，不行就改用不带原生扩展的版本（例如用 `uvicorn` 代替 `uvicorn[standard]`）。
 - **适合直接播放的资源**：手机的硬件只帮助视频编码，解码、ASS 字幕烧录等都靠 CPU，旧手机转码很吃力。追番规则应能偏好可直接播放的版本（AVC/HEVC、内封或外挂字幕，避免需要服务端转码的格式），客户端选择能自己渲染 ASS 字幕的播放器（如 Infuse）。
 
@@ -185,7 +191,7 @@ flowchart TD
   - 部署配置：仓库根目录提供 `requirements.txt`（内容为 `-r backend/requirements.txt`，homedroid 只在根目录识别 Python 项目），运行时选 python，启动命令填 `cd backend && ANIPLAY_PORT=$PORT ../.venv/bin/python -m app.main`（或让 `config.py` 额外读取 `PORT`）。homedroid 还会注入 `HOST=0.0.0.0`，**AniPlay 故意不读取它**，监听地址仍只认 `ANIPLAY_HOST`（默认 `127.0.0.1`）；
   - 重新部署后，`/var/lib/aniplay` 里的数据库仍然保留；
   - 部署进程能读写 `/media` 与 `/var/lib/aniplay`，能访问 `http://127.0.0.1:8081` 的 qBittorrent；
-  - 在 proot 里测试链接 / 移动文件，以及 qBittorrent 删除种子后媒体库文件是否保留；
+  - 在 proot 里测试：通过接口删除 qBittorrent 种子（保留文件）后，把文件从 `/media/Downloads` 移动到 `/media/Anime`，Jellyfin 能正常识别；
   - iPad / iPhone 通过 Tailscale 能打开 `/api/health` 与 Jellyfin；临时设置 `ANIPLAY_HOST=0.0.0.0` 后，局域网也能打开 `/api/health`（验证完改回）。
   - 结果写入 `docs/deploy-homedroid.md`。
 - [ ] 1.3 对接 Bangumi.tv 每日放送接口，提供新番日历 API（含 `metadata_cache` 本地缓存）
@@ -198,7 +204,7 @@ flowchart TD
 - [ ] 开工前：在本地试跑 AutoBangumi，逐个模块确认哪些可直接借鉴、哪些需重做（见 2.5 节），并创建 `THIRD_PARTY_NOTICES.md`
 - [ ] 实现资源站适配器基类，首批支持 Mikan（蜜柑计划）与 DMHY（动漫花园）
 - [ ] 实现番剧标题解析引擎（提取番名、集数、字幕组、分辨率、编码、字幕形式；借鉴 AutoBangumi `raw_parser.py` 的规则，`anitopy` 兜底）
-- [ ] 实现下载器抽象基类 `BaseDownloader` 与 **qBittorrent 适配器**（基于 `qbittorrent-api`）：登录（homedroid 的 qB 即使来自本机也要求登录，密码填在 AniPlay 配置里）、按分类添加种子、查询进度、暂停/删除
+- [ ] 实现下载器抽象基类 `BaseDownloader` 与 **qBittorrent 适配器**（基于 `qbittorrent-api`）：登录（homedroid 的 qB 即使来自本机也要求登录，密码填在 AniPlay 配置里）、按 `aniplay` 分类添加种子（同时设置分享率上限 0、做种时间上限 0）、查询进度、暂停/删除（删除时可选择保留文件）
 - [ ] 下载任务按 `info_hash` 去重
 - [ ] 前端番剧详情页集成资源搜索筛选 + 一键下载 + 下载管理页（进度/速度/暂停/删除）
 - [ ] 访问口令：所有请求都要校验（包括来自 `127.0.0.1` 的请求），防止通过局域网或 Tailscale 被他人操控下载
@@ -206,10 +212,10 @@ flowchart TD
 ### Phase 3：自动追番订阅 + 文件整理（全自动）
 - [ ] 番剧详情页支持「一键订阅追番」与规则配置（字幕组/清晰度/关键词/偏好可直接播放的版本）
 - [ ] 实现 `APScheduler` 定时轮询 RSS、去重与自动推送到 qBittorrent（手机上轮询间隔适当放长，节省电量与性能）
-- [ ] 实现下载完成后的自动整理：通过 qBittorrent 接口按 Jellyfin 规则改名并移动到 `/media/Anime/<番名>/Season N/`（继续做种）；需要直接操作文件时，链接失败自动回退为复制或移动
+- [ ] 实现下载完成后的自动整理：从 qBittorrent 删除种子（保留文件），再按 Jellyfin 规则改名并移动到 `/media/Anime/<番名>/Season N/`；跨文件系统时自动改为复制后删除原文件；整理失败时保留原文件并在下载管理页提示
 - [ ] 在 Jellyfin 中建立「Anime」媒体库指向 `/media/Anime`，整理完成后通知 Jellyfin 刷新（调用 Jellyfin API，或依赖其实时监控）
-- [ ] 在 qBittorrent 中为 AniPlay 分类设置做种上限（homedroid 默认无限做种），并按需移除或隐藏 Jellyfin 自动创建的「Downloads」媒体库，避免未整理的文件重复出现
-- [ ] 设置页：qBittorrent 连接、下载目录、媒体库目录、重命名模板
+- [ ] 按需移除或隐藏 Jellyfin 自动创建的「Downloads」媒体库，避免未整理的文件重复出现
+- [ ] 设置页：qBittorrent 连接、下载目录、媒体库目录、重命名模板、下载时上传限速（可选，默认不限）
 
 ### Phase 4：体验打磨与可选扩展
 - [ ] `docs/deploy-homedroid.md` 完善为一步步的部署与升级指南（含 homedroid 设置截图说明）
@@ -244,7 +250,7 @@ AniPlay/
 │   │   └── services/
 │   │       ├── bangumi.py      # Bangumi.tv API 封装
 │   │       ├── parser.py       # 标题解析引擎
-│   │       ├── organizer.py    # 重命名与整理（优先通过 qB 接口）
+│   │       ├── organizer.py    # 下载完成后移动并重命名到媒体库
 │   │       ├── scheduler.py    # 定时追番调度
 │   │       ├── sources/        # 资源站适配器 (mikan.py, dmhy.py, nyaa.py)
 │   │       └── downloaders/    # 下载器抽象层 (qbittorrent.py；可选 aria2.py)
