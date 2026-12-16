@@ -2,11 +2,41 @@
 
 ## 1. 场景定位与形态选择
 
-结合实际使用场景（**Mac 开发 + Windows 大硬盘存储 + 跨平台使用**），本项目采用 **「跨平台本地 Web 服务（后端服务 + 浏览器界面）」** 形态：
+实际使用场景：**Mac 开发 + 已 root 的旧安卓机（512GB）当 24 小时家庭服务器 + iPad / iPhone / Mac 看番**。
+本项目采用 **「轻量 Web 服务（后端服务 + 浏览器界面）」** 形态，运行在 [homedroid](https://github.com/sudiptacmd/homedroid) 之上：
 
-- **开发与运行分离**：在 Mac 上开发和调试；在 Windows 大硬盘主机上常驻后台自动下载和存番。
-- **局域网远程逛番**：在 Mac、手机或平板的浏览器里访问 `http://<Windows局域网IP>:8000`，即可浏览新番、手动挑集下载或管理追番，文件直接落盘到 Windows 大硬盘。
-- **平滑扩展桌面端**：核心服务稳定后，可按需套一层 Tauri 外壳打包为 Win/Mac 桌面应用。
+- **开发与运行分离**：在 Mac 上开发和调试；在安卓机上常驻运行，负责自动追番和存番。
+- **复用 homedroid 已有的能力，AniPlay 只做它缺少的部分**：
+  - homedroid 提供：Linux 运行环境（Alpine，经 proot 运行）、**qBittorrent**（下载）、**Jellyfin**（影音库与播放）、**Tailscale**（外网访问）、开机自启与进程保活。
+  - AniPlay 负责：**Bangumi 新番日历与番剧信息、Mikan / DMHY 等中文资源检索、字幕组标题解析、追番订阅、整理成 Jellyfin 能识别的目录**。homedroid 自带的 Sonarr / Prowlarr 不支持这些。
+- **随处看番**：iPad / iPhone / Mac 用 Jellyfin 客户端（Swiftfin、Infuse 等）在家里局域网或通过 Tailscale 在外面看；浏览器打开 AniPlay 页面逛番、挑集、管理追番。
+- **不再作为主要目标**：Windows 大硬盘主机、内置 `aria2c` 二进制、Windows `.bat` 启动脚本、Tauri 桌面外壳。代码仍保持跨平台（Mac 能直接运行开发），这些作为可选项保留在 Phase 4。
+
+### 1.1 手机端部署架构
+
+```text
+已 root 的安卓机（homedroid）
+├── qBittorrent 模块   :8081   下载到 /media/Downloads
+├── Jellyfin 模块      :8096   媒体库 /media/Anime（AniPlay 整理后的番剧）
+├── Tailscale 模块              外网访问所有端口
+└── AniPlay（homedroid「部署 Deployment」，Python 运行时，proot 内）
+        ├── 通过 http://127.0.0.1:8081 控制 qBittorrent
+        ├── 数据库与配置：/var/lib/aniplay（内部存储）
+        └── 整理番剧到 /media/Anime
+```
+
+**homedroid 侧的建议设置**（root 功能均为可选、默认关闭）：
+
+| 设置 | 建议 | 原因 |
+| :--- | :--- | :--- |
+| Keep modules alive（root） | **开** | 解除 Android 12+ 的后台子进程数量限制并加入电池白名单，防止下载和服务被系统杀掉 |
+| Start on boot | **开** | 手机重启后自动恢复服务 |
+| Battery guard / 充电控制（root） | **开** | 长期插电时限制充电上限，减少电池鼓包风险；注意 homedroid 被强制结束时可能一直停止充电，需重启 homedroid 或手机恢复 |
+| Media 存储位置 | **保持默认（Alpine 内的 `/media`，在机身存储里）** | 默认位置对 AniPlay 部署可见。一旦移到其他位置（共享存储、SD 卡、U 盘），`/media` 只绑定给模块，部署看到的是空目录（只能改用 `/storage/<卷>` 路径，且需开启「所有文件访问」）。另外 FAT32/exFAT 不支持链接，FAT32 单文件不能超过 4GB |
+| Run modules with chroot（root，实验性） | **关** | 对 AniPlay 部署不生效（部署总是在 proot 中运行），而且会让被入侵的模块获得整机 root 权限 |
+| USB disks（root） | 按需 | 以后空间不够时，可挂载 ext4 格式的 U 盘 / 硬盘扩容 |
+
+**手机硬件前提**（开工前确认）：64 位 ARM（arm64，Jellyfin 必需）、内存 ≥ 3GB（建议 4GB）、Android 8+；确认 512GB 是机身存储还是 SD 卡。
 
 ---
 
@@ -14,11 +44,12 @@
 
 | 层级 | 选型 | 说明 |
 | :--- | :--- | :--- |
-| **后端框架** | `Python 3.11+` + `FastAPI` | 语法直观、异步性能好、自带 Swagger 接口文档，Mac/Win 无缝运行 |
+| **后端框架** | `Python 3.11+` + `FastAPI` | 语法直观、异步性能好、自带 Swagger 接口文档；Mac 开发，手机上在 Alpine Linux（musl）中运行 |
 | **数据库** | `SQLite`（内置，零安装） | 单文件数据库，无需额外安装 MySQL/Docker |
 | **定时任务** | `APScheduler` | 轻量定时轮询 RSS，驱动全自动追番 |
 | **前端界面** | `Vue 3` + `Vite` + `Tailwind CSS` | 组件化清晰，适合构建新番日历、卡片墙与下载管理面板 |
-| **下载引擎（双模式）** | 1. **内置 `aria2c`**（默认，开箱即用）<br>2. **外接 `qBittorrent`**（可选） | 后端自动拉起对应平台的 `aria2c` 并通过 JSON-RPC 控制；同时抽象统一下载器接口，兼容 qBittorrent WebUI |
+| **下载器** | 1. **qBittorrent**（默认，使用 homedroid 的 qBittorrent 模块）<br>2. aria2（可选，homedroid 的 aria2 模块） | 统一下载器接口 `BaseDownloader`；qBittorrent 支持分类、改名和设置保存位置，便于整理文件。AniPlay 不再自带或启动 `aria2c` 二进制 |
+| **播放** | **Jellyfin**（homedroid 模块） | AniPlay 不做播放器，只把番剧整理成 Jellyfin 能识别的目录 |
 | **数据源** | **Bangumi.tv API**（番剧元数据）<br>**Mikan / DMHY / Nyaa**（资源源） | 直接调用 Bangumi 开放 API；资源站用适配器模式解耦，便于扩展 |
 | **标题解析** | `Anitomy` 思路 / 规则引擎（后续可选 LLM 兜底） | 从字幕组文件名中提取番名、季度、集数、字幕组、分辨率 |
 
@@ -28,24 +59,28 @@
 
 > 许可证信息核对于 2026-12-16。引入或复制前请再次确认对方仓库的当前许可证。
 
+### 运行平台（并行运行，不复制代码）
+- **[homedroid](https://github.com/sudiptacmd/homedroid)**（GPL-3.0，Kotlin）：AniPlay 的运行平台。AniPlay 作为独立程序在其中运行，并通过 HTTP 调用 qBittorrent / Jellyfin，不产生 GPL 义务。**不要把 homedroid 的 Kotlin / Shell 代码复制进 AniPlay**；也不打算修改它的 APK 或给它加模块（它的模块清单打包在 APK 里，改动需要维护分支版本，并失去官方更新）。
+
 ### 直接作为依赖库使用（优先）
 | 项目 | 用途 | 许可证 | 用在哪 |
 | :--- | :--- | :--- | :--- |
-| [`aria2p`](https://github.com/pawamoy/aria2p) | aria2 JSON-RPC 客户端 | ISC | Phase 2：`aria2.py` 下载器，不自己手写 RPC |
-| [`qbittorrent-api`](https://github.com/rmartin16/qbittorrent-api) | qBittorrent WebUI 客户端 | MIT | Phase 3：`qbittorrent.py` 下载器 |
+| [`qbittorrent-api`](https://github.com/rmartin16/qbittorrent-api) | qBittorrent WebUI 客户端 | MIT | Phase 2：`qbittorrent.py` 默认下载器 |
+| [`aria2p`](https://github.com/pawamoy/aria2p) | aria2 JSON-RPC 客户端 | ISC | Phase 4（可选）：`aria2.py` 下载器 |
 | [`anitopy`](https://github.com/igorcmoura/anitopy) | Anitomy 的 Python 移植，用于解析文件名 | MPL-2.0 | Phase 2：标题解析的兜底方案（对中文字幕组标题支持一般，需配合自定义规则） |
 
 ### 可复制并修改代码（必须保留版权声明）
-- **[AutoBangumi](https://github.com/EstrellaXD/Auto_Bangumi)**（MIT，Python）：功能与本项目 Phase 2～3 高度重合，重点参考：
+- **[AutoBangumi](https://github.com/EstrellaXD/Auto_Bangumi)**（MIT，Python）：功能与本项目 Phase 2～3 高度重合，而且同样以 qBittorrent 为主要下载器，重点参考：
   - `backend/src/module/parser/analyser/raw_parser.py`：中文字幕组标题解析正则 → 我们的 `services/parser.py`
   - `backend/src/module/network/site/mikan.py`：Mikan 页面与 RSS 解析 → `services/sources/mikan.py`
   - `backend/src/module/parser/analyser/bgm_calendar.py`：Bangumi 每日放送 → `services/bangumi.py`
-  - `backend/src/module/downloader/`：下载器抽象基类 + aria2 / qB 实现 → `services/downloaders/`
-  - `backend/src/module/manager/renamer.py`：重命名策略 → `services/organizer.py`
+  - `backend/src/module/downloader/`：下载器抽象基类 + qB 实现 → `services/downloaders/`
+  - `backend/src/module/manager/renamer.py`：通过 qBittorrent 接口重命名 → `services/organizer.py`
 
 ### 只参考思路，禁止复制代码
 - **[ani-rss](https://github.com/wushuo894/ani-rss)**（GPL-2.0，Java）：复制代码会让 AniPlay 也必须改用 GPL 开源；可参考其功能设计与交互。
 - **[bangumi/server](https://github.com/bangumi/server)**（AGPL-3.0）：只调用 Bangumi 公开 API，接口说明见 [bangumi/api](https://github.com/bangumi/api) 文档。
+- **homedroid**（GPL-3.0）：见上，只并行运行、参考思路。
 
 ### 数据
 - **[bangumi-data](https://github.com/bangumi-data/bangumi-data)**（数据采用 CC BY 4.0，需注明来源为 bangumi-data）：番剧在 Bangumi ID 与各放送站之间的对应关系，可用于 Mikan 番剧与 Bangumi 条目的匹配。
@@ -62,27 +97,32 @@
 
 ```mermaid
 flowchart TD
-    UI["Web 浏览器界面 (Mac / Win / 手机)"] --> API["FastAPI 后端服务"]
+    UI["浏览器 (Mac / iPad / iPhone)"] --> API["AniPlay FastAPI 后端 (homedroid 部署)"]
+    Player["Jellyfin 客户端 (Swiftfin / Infuse)"] --> JF
 
-    subgraph Core ["核心业务模块"]
+    subgraph Core ["AniPlay 核心业务模块"]
         API --> Meta["番剧元数据模块 (Bangumi API + 缓存)"]
         API --> Search["资源检索与适配器 (Mikan / DMHY / Nyaa)"]
         API --> Sub["自动追番调度器 (定时轮询 RSS)"]
         Search --> Parser["标题解析引擎 (提取番名/集数/字幕组/画质)"]
         Sub --> Parser
-    end
-
-    subgraph Storage ["数据与下载层"]
-        API --> DB[("SQLite 数据库")]
+        API --> DB[("SQLite 数据库 /var/lib/aniplay")]
         Sub --> DB
         Parser --> DL["统一下载器接口"]
-        DL --> Aria2["内置 aria2c 进程 (默认)"]
-        DL --> QB["外部 qBittorrent WebUI (可选)"]
+        DL --> Org["文件整理模块 (通过 qB 接口改名/移动)"]
     end
 
-    Aria2 --> Org["文件整理模块 (重命名 / 硬链接)"]
-    QB --> Org
-    Org --> Disk["Windows 大硬盘媒体目录 (兼容 Jellyfin/Emby)"]
+    subgraph Homedroid ["homedroid 提供的模块（同一台手机）"]
+        QB["qBittorrent :8081"]
+        JF["Jellyfin :8096"]
+        TS["Tailscale (外网访问)"]
+        Media[("/media：Downloads / Anime")]
+    end
+
+    DL --> QB
+    Org --> QB
+    QB --> Media
+    JF --> Media
 ```
 
 ---
@@ -98,10 +138,10 @@ flowchart TD
    - `id`, `subscription_id`（可为空，兼容手动单集/合集下载）, `bangumi_id`
    - `raw_title`, `episode`, `magnet_or_torrent`
    - `info_hash`（**唯一约束 UNIQUE**，去重的主要依据：同一个种子可能出现在多个 RSS 里，只按标题去重容易重复下载）
-   - `downloader`（`aria2` / `qbittorrent`）, `external_gid`
+   - `downloader`（`qbittorrent` / `aria2`）, `external_gid`
    - `status`（`pending` / `downloading` / `completed` / `organized` / `failed`）, `progress`, `file_path`, `created_at`
 3. **`settings`（系统配置表，Key-Value）**
-   - 下载根目录、默认下载器、qBittorrent 连接配置、HTTP 代理、轮询间隔、重命名模板。
+   - qBittorrent 地址与账号、下载目录、媒体库目录、HTTP 代理、轮询间隔、重命名模板。
 4. **`metadata_cache`（缓存表）**
    - 缓存 Bangumi 每日放送表与番剧详情，降低外部 API 请求频率并加速页面响应。
 5. **`schema_version`（表结构版本表）**
@@ -112,11 +152,19 @@ flowchart TD
 
 ## 4.5 关键约定（贯穿各阶段）
 
-- **网络代理**：Bangumi API、Mikan、Nyaa 在国内常需代理。从 Phase 1 起，后端所有外部 HTTP 请求统一通过一个共享的 HTTP 客户端发出，代理地址从 `.env`（如 `ANIPLAY_PROXY=http://127.0.0.1:7890`）读取；后续设置页可覆盖该值。
-- **监听地址与安全**：在完成密码鉴权之前，服务默认只监听 `127.0.0.1`（仅本机可访问）。需要局域网访问时须显式开启（如 `.env` 中 `ANIPLAY_HOST=0.0.0.0`），并在 Phase 2 前提供一个简单的访问口令，避免局域网内任何人都能操控下载。
-- **前端部署方式**：开发时 Vite 开发服务器与 FastAPI 分开运行（Vite 代理 `/api` 到后端）；生产环境由 FastAPI 直接托管 `frontend/dist` 静态文件，Windows 主机上**只需运行一个 Python 进程，无需安装 Node.js**。
-- **aria2c 二进制来源**：第一版不做自动下载。按以下顺序查找：设置中手动指定的路径 → `backend/bin/` 下的文件 → 系统 `PATH` 中的 `aria2c`（Mac 可用 `brew install aria2`，Windows 可从 aria2 官方 GitHub Releases 下载）。都找不到时给出清晰的提示与下载指引。
-- **硬链接与目录规划**：硬链接要求下载目录与媒体库目录位于**同一分区**（NTFS / APFS 均支持）。这样既能继续做种，又不额外占用空间。设置页需提示这一点；跨盘时按 `AGENTS.md` 约定自动回退为复制或移动，并在日志中说明。
+- **网络代理**：Bangumi API、Mikan、Nyaa 在国内常需代理。后端所有外部 HTTP 请求统一通过一个共享的 HTTP 客户端发出，代理地址只从 `ANIPLAY_PROXY` 读取（不自动使用系统代理）；后续设置页可覆盖该值。手机上可指向局域网里其他设备提供的代理。
+- **监听地址与安全**：
+  - 服务默认只监听 `127.0.0.1`。在 homedroid 上，Tailscale 会把外网访问转发到手机的 `127.0.0.1`，所以**只监听 `127.0.0.1` 时仍可通过 Tailscale 访问，但局域网设备访问不到**。需要局域网直连时再设置 `ANIPLAY_HOST=0.0.0.0`。
+  - 鉴权**不能信任来自 `127.0.0.1` 的请求**（Tailscale 和隧道的流量都显示为来自本机），所有访问都要校验口令。
+- **前端部署方式**：开发时 Vite 开发服务器与 FastAPI 分开运行（Vite 代理 `/api` 到后端）；生产环境由 FastAPI 直接托管 `frontend/dist` 静态文件，手机上**只运行一个 Python 进程，不需要 Node.js**。前端在 Mac 上构建，构建产物如何送到手机见 Phase 1 的 1.7。
+- **目录约定（手机上）**：
+  - 下载目录：`/media/Downloads`（qBittorrent 默认）；媒体库：`/media/Anime`（AniPlay 专用，**不要用 `/media/Shows`**，那是 Sonarr 的目录）。
+  - AniPlay 数据目录：`ANIPLAY_DATA_DIR=/var/lib/aniplay`。**必须放在部署目录 `/srv/<id>` 之外**：homedroid 每次从 git 重新部署（包括自动部署）都会执行 `git clean -fdx`，删除部署目录里所有未提交的文件（包括默认的 `data/` 和 `backend/.env`）。
+  - 手机上**不使用 `backend/.env`**：所有 `ANIPLAY_*` 配置（数据目录、代理、qB 密码等）都填在 homedroid 部署的环境变量设置里。
+  - 所有路径都是配置项，不写死在代码里；Mac 开发时用本机路径。
+- **文件整理与链接**：homedroid 的 proot 环境里**没有真正的硬链接**（用符号链接模拟），SD 卡 / U 盘（FAT32/exFAT）连模拟都不支持。因此整理文件**优先通过 qBittorrent 接口改名和设置保存位置**（AutoBangumi 的做法，种子可继续做种）；需要自己操作文件时，链接失败回退为复制或移动是**常规路径**，不是异常情况。
+- **手机上的 Python 依赖**：手机上的 Alpine Linux 使用 musl，新增依赖前要确认有 `musllinux` 的 arm64 预编译包，避免在手机上编译。`pydantic-core` 已确认有；其余依赖在 1.2 冒烟测试中验证，不行就改用不带原生扩展的版本（例如用 `uvicorn` 代替 `uvicorn[standard]`）。
+- **适合直接播放的资源**：手机的硬件只帮助视频编码，解码、ASS 字幕烧录等都靠 CPU，旧手机转码很吃力。追番规则应能偏好可直接播放的版本（AVC/HEVC、内封或外挂字幕，避免需要服务端转码的格式），客户端选择能自己渲染 ASS 字幕的播放器（如 Infuse）。
 
 ---
 
@@ -132,30 +180,44 @@ flowchart TD
 > 建议按顺序小步推进，每一步都能单独启动验证，跑通后再做下一步。
 
 - [x] 1.1 搭建 `backend/` FastAPI 骨架：SQLite 初始化 + `schema_version` 升级机制 + `.env` 配置读取（含代理、监听地址，默认 `127.0.0.1`）+ 带超时与代理的共享 HTTP 客户端
-- [ ] 1.2 对接 Bangumi.tv 每日放送接口，提供新番日历 API（含 `metadata_cache` 本地缓存）
-- [ ] 1.3 搭建 `frontend/` Vue 3 + Vite + Tailwind 骨架（开发时 Vite 代理 `/api` 到后端）
-- [ ] 1.4 前端每日新番日历页，前后端联调跑通
-- [ ] 1.5 番剧搜索 + 详情页（后端 API + 前端页面）
-- [ ] 1.6 FastAPI 托管前端构建产物 `frontend/dist`，实现单进程运行
+- [ ] 1.2 **手机端冒烟测试**（尽早排除风险）：手机上安装 homedroid 与 qBittorrent、Jellyfin、Tailscale 模块，按 1.1 节表格打开建议的设置；装好 Jellyfin 后立即完成首次设置（第一个访问者会成为管理员）。把当前后端以「部署」方式跑起来，验证：
+  - Python 依赖在 Alpine arm64 上能直接安装（不需要编译）；
+  - 部署配置：仓库根目录提供 `requirements.txt`（内容为 `-r backend/requirements.txt`，homedroid 只在根目录识别 Python 项目），运行时选 python，启动命令填 `cd backend && ANIPLAY_PORT=$PORT ../.venv/bin/python -m app.main`（或让 `config.py` 额外读取 `PORT`）。homedroid 还会注入 `HOST=0.0.0.0`，**AniPlay 故意不读取它**，监听地址仍只认 `ANIPLAY_HOST`（默认 `127.0.0.1`）；
+  - 重新部署后，`/var/lib/aniplay` 里的数据库仍然保留；
+  - 部署进程能读写 `/media` 与 `/var/lib/aniplay`，能访问 `http://127.0.0.1:8081` 的 qBittorrent；
+  - 在 proot 里测试链接 / 移动文件，以及 qBittorrent 删除种子后媒体库文件是否保留；
+  - iPad / iPhone 通过 Tailscale 能打开 `/api/health` 与 Jellyfin；临时设置 `ANIPLAY_HOST=0.0.0.0` 后，局域网也能打开 `/api/health`（验证完改回）。
+  - 结果写入 `docs/deploy-homedroid.md`。
+- [ ] 1.3 对接 Bangumi.tv 每日放送接口，提供新番日历 API（含 `metadata_cache` 本地缓存）
+- [ ] 1.4 搭建 `frontend/` Vue 3 + Vite + Tailwind 骨架（开发时 Vite 代理 `/api` 到后端）
+- [ ] 1.5 前端每日新番日历页，前后端联调跑通
+- [ ] 1.6 番剧搜索 + 详情页（后端 API + 前端页面）
+- [ ] 1.7 FastAPI 托管前端构建产物 `frontend/dist`，实现单进程运行；确定构建产物送到手机的方式（推荐：Mac 上打包含 `dist` 的压缩包，用 homedroid 部署的上传功能；备选：单独的发布分支）
 
-### Phase 2：资源检索 + 内置 `aria2c` 一键下载（能手动下）
+### Phase 2：资源检索 + qBittorrent 一键下载（能手动下）
 - [ ] 开工前：在本地试跑 AutoBangumi，逐个模块确认哪些可直接借鉴、哪些需重做（见 2.5 节），并创建 `THIRD_PARTY_NOTICES.md`
 - [ ] 实现资源站适配器基类，首批支持 Mikan（蜜柑计划）与 DMHY（动漫花园）
-- [ ] 实现番剧标题解析引擎（提取番名、集数、字幕组、分辨率；借鉴 AutoBangumi `raw_parser.py` 的规则，`anitopy` 兜底）
-- [ ] 封装内置 `aria2c` 进程管理与 JSON-RPC 客户端（RPC 部分直接使用 `aria2p`；第一版按「手动指定路径 → `backend/bin/` → 系统 PATH」查找二进制，找不到时给出指引；自动下载二进制留到以后）
+- [ ] 实现番剧标题解析引擎（提取番名、集数、字幕组、分辨率、编码、字幕形式；借鉴 AutoBangumi `raw_parser.py` 的规则，`anitopy` 兜底）
+- [ ] 实现下载器抽象基类 `BaseDownloader` 与 **qBittorrent 适配器**（基于 `qbittorrent-api`）：登录（homedroid 的 qB 即使来自本机也要求登录，密码填在 AniPlay 配置里）、按分类添加种子、查询进度、暂停/删除
 - [ ] 下载任务按 `info_hash` 去重
 - [ ] 前端番剧详情页集成资源搜索筛选 + 一键下载 + 下载管理页（进度/速度/暂停/删除）
-- [ ] 开启局域网访问前的简单访问口令（在完整鉴权之前，防止局域网内其他人操控下载）
+- [ ] 访问口令：所有请求都要校验（包括来自 `127.0.0.1` 的请求），防止通过局域网或 Tailscale 被他人操控下载
 
-### Phase 3：自动追番订阅 + 文件整理 + 兼容 qBittorrent（全自动）
-- [ ] 番剧详情页支持「一键订阅追番」与规则配置（字幕组/清晰度/关键词）
-- [ ] 实现 `APScheduler` 定时轮询 RSS、去重与自动推送下载
-- [ ] 实现下载完成后自动重命名与硬链接/移动整理（兼容 Jellyfin / Emby / Plex；同分区用硬链接保留做种，跨盘自动回退为复制或移动，设置页提示目录规划）
-- [ ] 实现 `qBittorrent` WebUI 适配器（基于 `qbittorrent-api`），设置页支持自由切换下载器
+### Phase 3：自动追番订阅 + 文件整理（全自动）
+- [ ] 番剧详情页支持「一键订阅追番」与规则配置（字幕组/清晰度/关键词/偏好可直接播放的版本）
+- [ ] 实现 `APScheduler` 定时轮询 RSS、去重与自动推送到 qBittorrent（手机上轮询间隔适当放长，节省电量与性能）
+- [ ] 实现下载完成后的自动整理：通过 qBittorrent 接口按 Jellyfin 规则改名并移动到 `/media/Anime/<番名>/Season N/`（继续做种）；需要直接操作文件时，链接失败自动回退为复制或移动
+- [ ] 在 Jellyfin 中建立「Anime」媒体库指向 `/media/Anime`，整理完成后通知 Jellyfin 刷新（调用 Jellyfin API，或依赖其实时监控）
+- [ ] 在 qBittorrent 中为 AniPlay 分类设置做种上限（homedroid 默认无限做种），并按需移除或隐藏 Jellyfin 自动创建的「Downloads」媒体库，避免未整理的文件重复出现
+- [ ] 设置页：qBittorrent 连接、下载目录、媒体库目录、重命名模板
 
-### Phase 4：跨平台体验打磨
-- [ ] 提供 Mac (`.sh`) 与 Windows (`.bat`) 一键启动脚本
-- [ ] 设置页提供局域网访问开关与正式的密码鉴权（替代 Phase 2 的简单访问口令，方便 Mac 远程控制 Windows 主机）
+### Phase 4：体验打磨与可选扩展
+- [ ] `docs/deploy-homedroid.md` 完善为一步步的部署与升级指南（含 homedroid 设置截图说明）
+- [ ] 设置页提供正式的密码鉴权（替代 Phase 2 的简单访问口令），以及 Tailscale 外网访问说明
+- [ ] 数据库与配置的定期备份（可利用 homedroid 的备份功能或导出到其他设备）
+- [ ] （可选）aria2 下载器适配器（基于 `aria2p`，对接 homedroid 的 aria2 模块）
+- [ ] （可选）在 Mac / Windows 电脑上独立运行：自带 `aria2c` 二进制管理、`.sh` / `.bat` 启动脚本
+- [ ] （可选）用 rclone 把整理好的番剧备份到 OneDrive / Google Drive
 - [ ] （可选）封装 Tauri 跨平台桌面外壳
 
 ---
@@ -167,23 +229,28 @@ AniPlay/
 ├── AGENTS.md                   # 智能体协作规则
 ├── THIRD_PARTY_NOTICES.md      # 借鉴的开源项目、许可证与版权声明（Phase 2 创建）
 ├── README.md                   # 项目说明与启动指南
+├── requirements.txt            # homedroid 部署入口：引用 backend/requirements.txt（1.2 创建）
 ├── docs/
-│   └── PLAN.md                 # 本文档：架构设计与进度跟踪
+│   ├── PLAN.md                 # 本文档：架构设计与进度跟踪
+│   └── deploy-homedroid.md     # 手机（homedroid）部署指南（1.2 创建）
 ├── backend/                    # Python FastAPI 后端
 │   ├── app/
-│   │   ├── main.py             # 启动入口（API、定时任务、aria2c 管理）
-│   │   ├── config.py           # 读取 .env（代理、监听地址等）
+│   │   ├── main.py             # 启动入口（API、定时任务）
+│   │   ├── config.py           # 读取配置（代理、监听地址、数据目录等）
+│   │   ├── http_client.py      # 共享 HTTP 客户端（超时、代理）
 │   │   ├── database.py         # SQLite 连接与建表
 │   │   ├── migrations/         # 表结构升级脚本 (001_init.sql, ...)
 │   │   ├── routers/            # 路由：bangumi / search / download / subscription / settings
 │   │   └── services/
 │   │       ├── bangumi.py      # Bangumi.tv API 封装
 │   │       ├── parser.py       # 标题解析引擎
-│   │       ├── organizer.py    # 重命名与硬链接整理
+│   │       ├── organizer.py    # 重命名与整理（优先通过 qB 接口）
 │   │       ├── scheduler.py    # 定时追番调度
 │   │       ├── sources/        # 资源站适配器 (mikan.py, dmhy.py, nyaa.py)
-│   │       └── downloaders/    # 下载器抽象层 (aria2.py, qbittorrent.py)
-│   ├── bin/                    # 存放平台对应的 aria2c 二进制（不入库）
+│   │       └── downloaders/    # 下载器抽象层 (qbittorrent.py；可选 aria2.py)
+│   ├── tests/                  # 单元测试
+│   ├── .env.example            # 配置样例（手机上改用部署环境变量）
+│   ├── bin/                    # （可选，Phase 4 电脑独立运行时）aria2c 二进制（不入库）
 │   └── requirements.txt
 └── frontend/                   # Vue 3 + Vite + Tailwind 前端
     └── src/
