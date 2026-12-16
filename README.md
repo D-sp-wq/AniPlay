@@ -34,3 +34,19 @@ AniPlay/
 ├── backend/            # Python FastAPI 后端服务
 └── frontend/           # Vue 3 前端 WebUI
 ```
+
+## 后端快速启动（Mac / Windows 通用）
+
+需要先安装 [uv](https://docs.astral.sh/uv/)（Mac：`brew install uv`；Windows：`winget install astral-sh.uv`）。以下命令都在 `backend/` 目录下执行：
+
+```bash
+uv venv --python 3.12                    # 第一次：创建虚拟环境（会自动下载 Python 3.12）
+uv pip install -r requirements-dev.txt   # 安装依赖
+cp .env.example .env                     # 可选：按需修改代理、端口等（Windows 用 copy）
+uv run python -m app.main                # 启动服务
+```
+
+启动后浏览器打开 <http://127.0.0.1:8000/docs> 查看接口文档，<http://127.0.0.1:8000/api/health> 应返回 `"status": "ok"`。
+数据库默认保存在项目根目录的 `data/aniplay.db`（已被 Git 忽略）。
+
+运行测试：`uv run pytest`

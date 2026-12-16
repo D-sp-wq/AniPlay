@@ -131,7 +131,7 @@ flowchart TD
 ### Phase 1：项目骨架 + 番剧浏览页（能逛番）（当前阶段）
 > 建议按顺序小步推进，每一步都能单独启动验证，跑通后再做下一步。
 
-- [ ] 1.1 搭建 `backend/` FastAPI 骨架：SQLite 初始化 + `schema_version` 升级机制 + `.env` 配置读取（含代理、监听地址，默认 `127.0.0.1`）+ 带超时与代理的共享 HTTP 客户端
+- [x] 1.1 搭建 `backend/` FastAPI 骨架：SQLite 初始化 + `schema_version` 升级机制 + `.env` 配置读取（含代理、监听地址，默认 `127.0.0.1`）+ 带超时与代理的共享 HTTP 客户端
 - [ ] 1.2 对接 Bangumi.tv 每日放送接口，提供新番日历 API（含 `metadata_cache` 本地缓存）
 - [ ] 1.3 搭建 `frontend/` Vue 3 + Vite + Tailwind 骨架（开发时 Vite 代理 `/api` 到后端）
 - [ ] 1.4 前端每日新番日历页，前后端联调跑通

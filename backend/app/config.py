@@ -1,0 +1,97 @@
+"""读取配置。
+
+配置来源优先级（高 → 低）：系统环境变量 > `backend/.env` 文件 > 下面写的默认值。
+所有配置项的环境变量名都以 `ANIPLAY_` 开头，例如 `ANIPLAY_PROXY`。
+"""
+
+from functools import lru_cache
+from pathlib import Path
+
+from pydantic import Field, field_validator
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+from app import __version__
+
+# backend/ 目录与项目根目录，用 pathlib 计算，Mac / Windows 通用
+BACKEND_DIR = Path(__file__).resolve().parent.parent
+PROJECT_ROOT = BACKEND_DIR.parent
+DEFAULT_DATA_DIR = PROJECT_ROOT / "data"
+ENV_FILE = BACKEND_DIR / ".env"
+
+_PROXY_SCHEMES = ("http://", "https://", "socks5://", "socks5h://")
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(
+        env_file=ENV_FILE,
+        env_file_encoding="utf-8-sig",  # 兼容 Windows 记事本保存时带的 BOM
+        env_prefix="ANIPLAY_",
+        extra="ignore",
+    )
+
+    # 监听地址：默认只允许本机访问。开放局域网需显式改成 0.0.0.0（见 PLAN.md 4.5 节）
+    host: str = "127.0.0.1"
+    port: int = Field(8000, ge=1, le=65535)
+
+    # 数据目录：存放 SQLite 数据库等运行数据。相对路径按项目根目录解析，留空使用默认值
+    data_dir: Path = DEFAULT_DATA_DIR
+
+    # 外部请求使用的代理，例如 http://127.0.0.1:7890。
+    # 留空表示不使用代理（也不会读取系统代理设置，避免出现“不知道走没走代理”的情况）
+    proxy: str | None = None
+
+    # 外部请求超时时间（秒），必须大于 0
+    http_timeout: float = Field(15.0, gt=0)
+
+    # 访问 Bangumi 等外部 API 时的 User-Agent（Bangumi API 要求必须带）
+    user_agent: str = f"AniPlay/{__version__}"
+
+    @field_validator("data_dir", mode="before")
+    @classmethod
+    def _empty_data_dir_to_default(cls, value: object) -> object:
+        if isinstance(value, str) and not value.strip():
+            return DEFAULT_DATA_DIR
+        return value
+
+    @field_validator("data_dir")
+    @classmethod
+    def _resolve_data_dir(cls, value: Path) -> Path:
+        if any(ord(ch) < 32 for ch in str(value)):
+            raise ValueError(
+                "路径中含有控制字符。Windows 路径请用正斜杠（如 D:/AniPlay/data），"
+                "或不加引号的反斜杠"
+            )
+        value = value.expanduser()
+        if not value.is_absolute():
+            value = PROJECT_ROOT / value
+        return value.resolve()
+
+    @field_validator("proxy", mode="before")
+    @classmethod
+    def _normalize_proxy(cls, value: object) -> object:
+        if isinstance(value, str):
+            value = value.strip()
+            if not value:
+                return None
+            if not value.lower().startswith(_PROXY_SCHEMES):
+                raise ValueError(
+                    "ANIPLAY_PROXY 需要带协议前缀，例如 http://127.0.0.1:7890 "
+                    "或 socks5://127.0.0.1:7890"
+                )
+        return value
+
+    @property
+    def db_path(self) -> Path:
+        return self.data_dir / "aniplay.db"
+
+
+@lru_cache
+def get_settings() -> Settings:
+    """返回全局唯一的配置对象（第一次调用时读取，之后复用）。"""
+    try:
+        return Settings()
+    except UnicodeDecodeError as exc:
+        raise RuntimeError(
+            f"{ENV_FILE} 不是 UTF-8 编码，无法读取。请用记事本或 VS Code 另存为 UTF-8；"
+            "不要在 PowerShell 里用 > 或 >> 写入 .env（会生成 UTF-16 文件）。"
+        ) from exc

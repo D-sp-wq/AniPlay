@@ -1,0 +1,72 @@
+from pathlib import Path
+
+import pytest
+from pydantic import ValidationError
+
+from app.config import PROJECT_ROOT, Settings
+
+
+def test_defaults_are_local_only():
+    settings = Settings(_env_file=None)
+    assert settings.host == "127.0.0.1"
+    assert settings.proxy is None
+    assert settings.data_dir == (PROJECT_ROOT / "data").resolve()
+    assert settings.db_path == settings.data_dir / "aniplay.db"
+
+
+def test_relative_data_dir_resolves_against_project_root():
+    settings = Settings(_env_file=None, data_dir=Path("my_data"))
+    assert settings.data_dir == (PROJECT_ROOT / "my_data").resolve()
+
+
+def test_absolute_data_dir_is_kept(tmp_path):
+    settings = Settings(_env_file=None, data_dir=tmp_path)
+    assert settings.data_dir == tmp_path.resolve()
+
+
+def test_empty_proxy_means_no_proxy(monkeypatch):
+    monkeypatch.setenv("ANIPLAY_PROXY", "  ")
+    assert Settings(_env_file=None).proxy is None
+
+
+def test_env_vars_override_defaults(monkeypatch):
+    monkeypatch.setenv("ANIPLAY_PROXY", "http://127.0.0.1:7890")
+    monkeypatch.setenv("ANIPLAY_PORT", "9000")
+    settings = Settings(_env_file=None)
+    assert settings.proxy == "http://127.0.0.1:7890"
+    assert settings.port == 9000
+
+
+def test_empty_data_dir_means_default(monkeypatch):
+    monkeypatch.setenv("ANIPLAY_DATA_DIR", "")
+    assert Settings(_env_file=None).data_dir == (PROJECT_ROOT / "data").resolve()
+
+
+@pytest.mark.parametrize("value", ["127.0.0.1:7890", "ftp://x:1"])
+def test_proxy_without_valid_scheme_is_rejected(value):
+    with pytest.raises(ValidationError, match="ANIPLAY_PROXY"):
+        Settings(_env_file=None, proxy=value)
+
+
+def test_proxy_is_stripped():
+    assert Settings(_env_file=None, proxy=" http://127.0.0.1:7890 ").proxy == "http://127.0.0.1:7890"
+
+
+@pytest.mark.parametrize("field,value", [("http_timeout", 0), ("port", 70000)])
+def test_out_of_range_numbers_are_rejected(field, value):
+    with pytest.raises(ValidationError):
+        Settings(_env_file=None, **{field: value})
+
+
+def test_quoted_windows_backslash_path_is_rejected(tmp_path):
+    env = tmp_path / ".env"
+    # 文件内容为：ANIPLAY_DATA_DIR="D:\AniPlay\new\tv"（双引号里的 \n、\t 会被转义）
+    env.write_text('ANIPLAY_DATA_DIR="D:\\AniPlay\\new\\tv"\n', encoding="utf-8")
+    with pytest.raises(ValidationError, match="控制字符"):
+        Settings(_env_file=env)
+
+
+def test_env_file_with_utf8_bom_is_read(tmp_path):
+    env = tmp_path / ".env"
+    env.write_text("ANIPLAY_PORT=9100\n", encoding="utf-8-sig")
+    assert Settings(_env_file=env).port == 9100
