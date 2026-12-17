@@ -1,0 +1,117 @@
+# 在手机上部署 AniPlay（homedroid）
+
+本文说明如何把 AniPlay 后端作为 homedroid 的「部署（Deployment）」运行在手机上，以及部署后要检查哪些项目（对应 `PLAN.md` 的 1.2 手机冒烟测试）。
+
+> 以下 homedroid 的行为都对照过它的源码，并在你的手机上核对过（2026-12-17：Android 17、KernelSU、homedroid 里的 Alpine 3.25、Python 3.14）。homedroid 更新后如果界面或行为有变化，以实际为准，并更新本文。
+
+---
+
+## 0. 准备工作（已完成的打勾）
+
+- [x] 手机已 root，homedroid 已安装，并授予 root 权限
+- [x] 已安装 qBittorrent、Jellyfin 模块，已打开 Tailscale
+- [x] 已打开「Keep modules alive」和 Battery guard
+- [x] 媒体库目录保持默认（`/media`）。**不要改成其他文件夹**，否则部署里看到的 `/media` 和 qBittorrent、Jellyfin 看到的不是同一个目录
+- [ ] **打开「Start on boot」（开机自启）**：手机重启后 homedroid 和 AniPlay 才会自动运行
+- [ ] Jellyfin 已完成首次设置（第一个打开网页的人会成为管理员）
+
+---
+
+## 1. 新建部署
+
+> 部署前，GitHub 上的 `main` 分支必须已经包含根目录的 `requirements.txt`（2026-12-17 之后的版本都有）。没有它的话，homedroid 不会安装任何依赖，部署会失败。
+
+在 homedroid 里打开 Deployments，新建一个部署（New deployment），按下表填写（左列是 homedroid 界面上的英文名称）：
+
+| 界面上的名称 | 填写内容 | 说明 |
+| :--- | :--- | :--- |
+| Name | `aniplay` | 部署的名字，部署目录会是 `/srv/aniplay` |
+| From Git / Upload an archive | 选 **From Git** | 从 GitHub 拉取代码 |
+| Repository URL | `https://github.com/Willleen/AniPlay.git` | 仓库是公开的，不需要令牌 |
+| Branch | `main` | |
+| Runtime | **Python** | 根目录有 `requirements.txt` 时也能自动识别，但明确选 Python 更稳妥 |
+| Port | `8001` | **创建后不能修改**，想换只能删掉重建。不用 8000，因为 homedroid 的 Vaultwarden 模块固定用 8000，以后装了会冲突；也不能用 8080、8081、8096 等 homedroid 保留端口 |
+| Build command | 留空 | |
+| Start command | `cd backend && exec python -m app.main` | 代码在 `backend/` 子目录里；`exec` 让 homedroid 能正常停止和重启它 |
+| Environment variables | 见下方 | 每行一个 `名字=值` |
+| Redeploy when the branch changes | 建议**勾选** | 每 5 分钟检查一次 GitHub，`main` 有新提交就自动更新 |
+
+**环境变量**（Environment variables 一栏，原样复制）：
+
+```text
+ANIPLAY_DATA_DIR=/var/lib/aniplay
+PIP_ONLY_BINARY=:all:
+```
+
+- `ANIPLAY_DATA_DIR`：**必须设置**。数据库会存在 `/var/lib/aniplay/aniplay.db`。不设置的话，数据库会放在部署目录里，而 homedroid 每次更新部署都会清空部署目录里不属于 Git 的文件，数据就丢了。
+- `PIP_ONLY_BINARY=:all:`：只安装预编译好的依赖包（手机上没有编译器）。如果某个依赖的最新版没有手机能用的预编译包，pip 会自动退回到有预编译包的旧版本，实在找不到才会报 `No matching distribution found`。
+- 如果在手机上访问 Bangumi 需要代理，再加一行 `ANIPLAY_PROXY=http://代理地址:端口`。
+- **不要**在手机上创建 `backend/.env`：更新部署时它会被删掉，所有配置都写在这里的环境变量里。
+- 环境变量里**不用**写 `ANIPLAY_PORT`：homedroid 会把上面 Port 一栏的值通过 `PORT` 传给 AniPlay。homedroid 还会传 `HOST=0.0.0.0`，AniPlay 故意不读取它，默认只监听 `127.0.0.1`（原因见 `PLAN.md` 4.5 节）。
+
+### 以后修改环境变量
+
+homedroid 出于安全，**不会显示已保存的值**，而且保存时会用新列表**整个替换**旧列表，所以要小心：
+
+1. Deployments → aniplay → Settings，勾选 **Replace the variables**；
+2. 文本框里会列出已有的 `ANIPLAY_DATA_DIR=`、`PIP_ONLY_BINARY=` 等行（等号后面是空的）。**保留这些行不要删**，等号后面留空表示沿用原来的值；
+3. 只增加或删除你要改的那一行，例如加上 `ANIPLAY_HOST=0.0.0.0`；
+4. 保存（Save）后点 **Redeploy**，修改在下次部署时才生效。
+
+---
+
+## 2. 第一次部署会做什么
+
+点 **Create** 创建后，homedroid 会立即开始部署，依次：
+
+1. 用 `git clone` 拉取 `main` 分支到 `/srv/aniplay`；
+2. 发现没有 Python 时自动安装（`apk add python3`，目前是 3.14）；
+3. 在 `/srv/aniplay/.venv` 创建虚拟环境，用 pip 安装 `requirements.txt` 里的依赖（大约 30 个包，第一次要几分钟）；
+4. 运行 Start 里的命令启动 AniPlay。程序崩溃时会自动重启。
+
+部署日志可以在 homedroid 部署页面里查看。启动成功时最后几行类似：
+
+```text
+INFO aniplay: 数据库就绪：/var/lib/aniplay/aniplay.db（版本 1）
+INFO:     Uvicorn running on http://127.0.0.1:8001 (Press CTRL+C to quit)
+```
+
+---
+
+## 3. 检查清单（1.2 冒烟测试）
+
+逐项检查，把结果记在第 4 节。
+
+1. **依赖安装成功**：部署日志里没有 `error`，没有 `Building wheel`（出现说明在尝试编译）。
+2. **服务正常**：在手机浏览器打开 <http://127.0.0.1:8001/api/health>，应看到 `"status":"ok"` 和 `"schema_version":1`。
+3. **能连上 Bangumi**：打开 <http://127.0.0.1:8001/api/calendar>，应返回本季番剧列表。返回 502 时说明手机连不上 Bangumi，需要设置 `ANIPLAY_PROXY`。
+4. **更新部署后数据还在**：记下第 3 步返回内容末尾的 `fetched_at`（获取时间），在 homedroid 里点 Redeploy（重新部署），完成后再打开一次。`fetched_at` 没变，说明数据库里的缓存保留了下来。
+5. **通过 Tailscale 访问**：iPad / iPhone 打开 Tailscale，在浏览器访问 `http://<手机的 Tailscale IP>:8001/api/health`。
+   - 能打开：说明 Tailscale 能访问只监听 `127.0.0.1` 的服务，保持现状即可。
+   - 打不开：按第 1 节「以后修改环境变量」的步骤加上 `ANIPLAY_HOST=0.0.0.0`，重新部署后再试，并把结果告诉 Claude，以便更新计划。
+6. **局域网访问**（可选）：临时加 `ANIPLAY_HOST=0.0.0.0`，在同一 Wi-Fi 下的设备上访问 `http://<手机局域网 IP>:8001/api/health`。验证完记得删掉这一行，因为目前 AniPlay 还没有访问口令。
+7. **qBittorrent 与文件整理**：需要 Phase 2 的代码才能完整测试。现阶段可以让 Claude 通过 adb 协助检查：部署能否访问 `127.0.0.1:8081` 的 qBittorrent，以及在 proot 里把文件从 `/media/Downloads` 移动到 `/media/Anime` 后，Jellyfin 能否识别。
+
+---
+
+## 4. 测试结果记录
+
+| 项目 | 结果 | 日期 / 备注 |
+| :--- | :--- | :--- |
+| 1. 依赖安装 | | |
+| 2. `/api/health` | | |
+| 3. `/api/calendar` | | |
+| 4. 更新部署后数据保留 | | |
+| 5. Tailscale 访问 | | |
+| 6. 局域网访问 | | |
+| 7. qBittorrent / 文件移动 | | |
+
+---
+
+## 5. 常见问题
+
+- **部署失败，日志里有 `No matching distribution found`**：某个依赖没有手机能用的预编译包。不要在手机上装编译器，把日志发给 Claude，换一个依赖版本或替代方案。
+- **如果以后把仓库改成私有**：Repository 填 `https://<GitHub 令牌>@github.com/Willleen/AniPlay.git`。令牌在 GitHub → Settings → Developer settings → Personal access tokens 里创建，只给这个仓库的只读权限（Contents: Read）。homedroid 只在拉取代码时使用令牌，不会把它写进代码目录。
+- **端口被占用**：Port 创建后不能改，只能删掉部署再用别的端口重建（1024～65535，避开保留端口和其他模块用的端口）。删除部署不会删掉 `/var/lib/aniplay` 里的数据。
+- **数据库不见了**：检查 `ANIPLAY_DATA_DIR` 是否设置成 `/var/lib/aniplay`。删除部署不会删掉 `/var/lib/aniplay`。
+- **网页界面**：目前部署的只有后端接口。网页界面要等计划 1.7 做完（后端直接托管前端），到时再更新本文。

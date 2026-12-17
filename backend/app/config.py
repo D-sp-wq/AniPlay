@@ -7,7 +7,7 @@
 from functools import lru_cache
 from pathlib import Path
 
-from pydantic import Field, field_validator
+from pydantic import AliasChoices, Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from app import __version__
@@ -27,11 +27,14 @@ class Settings(BaseSettings):
         env_file_encoding="utf-8-sig",  # 兼容 Windows 记事本保存时带的 BOM
         env_prefix="ANIPLAY_",
         extra="ignore",
+        populate_by_name=True,  # 代码里（如测试）仍可用 Settings(port=...) 传值
     )
 
     # 监听地址：默认只允许本机访问。开放局域网需显式改成 0.0.0.0（见 PLAN.md 4.5 节）
+    # homedroid 部署时注入的 HOST=0.0.0.0 故意不读取，监听地址只认 ANIPLAY_HOST
     host: str = "127.0.0.1"
-    port: int = Field(8000, ge=1, le=65535)
+    # 端口：优先读 ANIPLAY_PORT；没有时读 PORT（homedroid 部署会自动分配并注入 PORT）
+    port: int = Field(8000, ge=1, le=65535, validation_alias=AliasChoices("ANIPLAY_PORT", "PORT"))
 
     # 数据目录：存放 SQLite 数据库等运行数据。相对路径按项目根目录解析，留空使用默认值
     data_dir: Path = DEFAULT_DATA_DIR

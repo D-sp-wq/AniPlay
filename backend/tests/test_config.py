@@ -37,6 +37,21 @@ def test_env_vars_override_defaults(monkeypatch):
     assert settings.port == 9000
 
 
+def test_port_falls_back_to_homedroid_port(monkeypatch):
+    # homedroid 部署只注入 PORT 和 HOST=0.0.0.0
+    monkeypatch.setenv("PORT", "41234")
+    monkeypatch.setenv("HOST", "0.0.0.0")
+    settings = Settings(_env_file=None)
+    assert settings.port == 41234
+    assert settings.host == "127.0.0.1"  # HOST 被故意忽略
+
+
+def test_aniplay_port_wins_over_port(monkeypatch):
+    monkeypatch.setenv("PORT", "41234")
+    monkeypatch.setenv("ANIPLAY_PORT", "9000")
+    assert Settings(_env_file=None).port == 9000
+
+
 def test_empty_data_dir_means_default(monkeypatch):
     monkeypatch.setenv("ANIPLAY_DATA_DIR", "")
     assert Settings(_env_file=None).data_dir == (PROJECT_ROOT / "data").resolve()
