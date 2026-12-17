@@ -48,3 +48,18 @@ uv run python -m app.main                # 启动服务
 数据库默认保存在项目根目录的 `data/aniplay.db`（已被 Git 忽略）。
 
 运行测试：`uv run pytest`
+
+## 前端快速启动（开发时）
+
+需要先安装 [Node.js](https://nodejs.org/) 20.19 或更高版本（Mac：`brew install node`）。开发时要**同时运行后端和前端**，开两个终端窗口：
+
+1. 第一个终端，在 `backend/` 目录启动后端：`uv run python -m app.main`
+2. 第二个终端，在 `frontend/` 目录执行：
+
+```bash
+npm install      # 第一次：安装依赖（之后依赖有变化时再运行）
+npm run dev      # 启动前端开发服务器
+```
+
+然后浏览器打开 <http://127.0.0.1:5173> 。页面右上角的小圆点是绿色，说明前端已经连上后端。
+修改前端代码后页面会自动刷新。检查能否正常打包：`npm run build`（结果在 `frontend/dist/`，已被 Git 忽略）。

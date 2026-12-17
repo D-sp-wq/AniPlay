@@ -196,7 +196,8 @@ flowchart TD
   - 结果写入 `docs/deploy-homedroid.md`。
 - [x] 1.3 对接 Bangumi.tv 每日放送接口，提供新番日历 API（含 `metadata_cache` 本地缓存）
   - 接口：`GET /api/calendar`（`?refresh=true` 强制刷新），返回固定 7 天、按在看人数排序；缓存 6 小时，Bangumi 连不上时返回旧缓存并标记 `stale: true`，失败后 5 分钟内不反复重试
-- [ ] 1.4 搭建 `frontend/` Vue 3 + Vite + Tailwind 骨架（开发时 Vite 代理 `/api` 到后端）
+- [x] 1.4 搭建 `frontend/` Vue 3 + Vite + Tailwind 骨架（开发时 Vite 代理 `/api` 到后端）
+  - Vue 3 + Vite 8 + Tailwind 4（JavaScript，不用 TypeScript，降低上手难度）；路由用 `#` 形式网址（如 `/#/settings`），1.7 托管时后端无需额外配置；接口统一经 `src/api/` 调用；导航栏右侧圆点显示后端连接状态；首页目前是占位页，1.5 替换为日历
 - [ ] 1.5 前端每日新番日历页，前后端联调跑通
 - [ ] 1.6 番剧搜索 + 详情页（后端 API + 前端页面）
 - [ ] 1.7 FastAPI 托管前端构建产物 `frontend/dist`，实现单进程运行；确定构建产物送到手机的方式（推荐：Mac 上打包含 `dist` 的压缩包，用 homedroid 部署的上传功能；备选：单独的发布分支）

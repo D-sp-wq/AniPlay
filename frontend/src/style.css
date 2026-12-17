@@ -1,0 +1,2 @@
+/* 引入 Tailwind。页面样式直接在组件里用 Tailwind 的类名书写 */
+@import "tailwindcss";
