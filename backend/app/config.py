@@ -49,6 +49,9 @@ class Settings(BaseSettings):
     # 访问 Bangumi 等外部 API 时的 User-Agent（Bangumi API 要求必须带）
     user_agent: str = f"AniPlay/{__version__}"
 
+    # 可选：显式指定前端构建产物目录（需包含 index.html）。留空时按默认路径查找
+    frontend_dir: Path | None = None
+
     @field_validator("data_dir", mode="before")
     @classmethod
     def _empty_data_dir_to_default(cls, value: object) -> object:
@@ -83,9 +86,41 @@ class Settings(BaseSettings):
                 )
         return value
 
+    @field_validator("frontend_dir", mode="before")
+    @classmethod
+    def _empty_frontend_dir_to_none(cls, value: object) -> object:
+        if isinstance(value, str) and not value.strip():
+            return None
+        return value
+
+    @field_validator("frontend_dir")
+    @classmethod
+    def _resolve_frontend_dir(cls, value: Path | None) -> Path | None:
+        if value is None:
+            return None
+        if any(ord(ch) < 32 for ch in str(value)):
+            raise ValueError("前端目录路径中含有控制字符")
+        value = value.expanduser()
+        if not value.is_absolute():
+            value = PROJECT_ROOT / value
+        return value.resolve()
+
     @property
     def db_path(self) -> Path:
         return self.data_dir / "aniplay.db"
+
+    def resolve_frontend_dir(self) -> Path | None:
+        """按优先级查找可用的前端构建目录：显式配置 > 仓库 frontend/dist > data_dir/frontend。"""
+        candidates: list[Path] = []
+        if self.frontend_dir is not None:
+            candidates.append(self.frontend_dir)
+        candidates.append(PROJECT_ROOT / "frontend" / "dist")
+        candidates.append(self.data_dir / "frontend")
+
+        for candidate in candidates:
+            if (candidate / "index.html").is_file():
+                return candidate
+        return None
 
 
 @lru_cache

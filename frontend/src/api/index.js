@@ -12,3 +12,13 @@ export function getHealth() {
 export function getCalendar({ refresh = false } = {}) {
   return apiGet('/api/calendar', refresh ? { refresh: 'true' } : {})
 }
+
+// 按关键词搜索番剧：{ items: [...], total, limit, offset }
+export function searchAnime(q, { limit = 20, offset = 0 } = {}) {
+  return apiGet('/api/anime/search', { q, limit, offset })
+}
+
+// 获取单部番剧详情：{ id, title, name, name_cn, summary, ..., tags, fetched_at, stale }
+export function getAnimeDetail(id, { refresh = false } = {}) {
+  return apiGet(`/api/anime/${id}`, refresh ? { refresh: 'true' } : {})
+}

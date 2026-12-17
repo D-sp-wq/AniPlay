@@ -8,15 +8,18 @@
 import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from pathlib import Path
 
 import uvicorn
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
 
 from app import __version__
 from app.config import Settings, get_settings
 from app.database import init_db
 from app.http_client import create_http_client
-from app.routers import calendar, health
+from app.routers import anime, calendar, health
 from app.services.bangumi import RefreshGuard
 
 logger = logging.getLogger("aniplay")
@@ -42,7 +45,36 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.calendar_guard = RefreshGuard()
     app.include_router(health.router)
     app.include_router(calendar.router)
+    app.include_router(anime.router)
+    _mount_frontend(app, settings)
     return app
+
+
+def _mount_frontend(app: FastAPI, settings: Settings) -> None:
+    """如果存在前端构建产物（index.html），由 FastAPI 直接托管，实现单进程运行。"""
+    frontend_dir = settings.resolve_frontend_dir()
+    if frontend_dir is None:
+        return
+
+    resolved_root = frontend_dir.resolve()
+    assets_dir = resolved_root / "assets"
+    if assets_dir.is_dir():
+        app.mount("/assets", StaticFiles(directory=assets_dir), name="frontend-assets")
+
+    index_file = resolved_root / "index.html"
+
+    @app.get("/", include_in_schema=False)
+    async def serve_index() -> FileResponse:
+        return FileResponse(index_file)
+
+    @app.get("/{full_path:path}", include_in_schema=False)
+    async def serve_spa(full_path: str) -> FileResponse:
+        if full_path == "api" or full_path.startswith("api/"):
+            raise HTTPException(status_code=404, detail="Not Found")
+        candidate = (resolved_root / full_path).resolve()
+        if candidate.is_file() and candidate.is_relative_to(resolved_root):
+            return FileResponse(candidate)
+        return FileResponse(index_file)
 
 
 def run() -> None:

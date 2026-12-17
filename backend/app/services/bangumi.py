@@ -26,9 +26,12 @@ from app.services.cache import read_cache, utc_now, write_cache
 logger = logging.getLogger(__name__)
 
 CALENDAR_URL = "https://api.bgm.tv/calendar"
+SEARCH_URL = "https://api.bgm.tv/v0/search/subjects"
+SUBJECT_URL_TEMPLATE = "https://api.bgm.tv/v0/subjects/{subject_id}"
 CALENDAR_CACHE_KEY = "bangumi:calendar"
 # 放送表一天内变化很少，6 小时刷新一次足够，也避免频繁请求 Bangumi
 CALENDAR_CACHE_TTL = timedelta(hours=6)
+SUBJECT_CACHE_TTL = timedelta(hours=6)
 # 刷新失败后，这段时间内普通请求直接返回旧缓存，不再重试（点「刷新」仍会重试）
 FAILURE_COOLDOWN = timedelta(minutes=5)
 
@@ -45,6 +48,10 @@ WEEKDAY_NAMES = {
 
 class BangumiError(Exception):
     """请求或解析 Bangumi 数据失败。message 是给用户看的中文说明。"""
+
+
+class BangumiNotFoundError(BangumiError):
+    """Bangumi 上找不到对应的番剧条目。"""
 
 
 # ---------- 对外返回的数据结构（前端直接使用） ----------
@@ -81,6 +88,58 @@ class CalendarData(BaseModel):
     """存进缓存的内容（不含 fetched_at / stale，它们由缓存记录决定）。"""
 
     days: list[CalendarDay]
+
+
+class AnimeSummary(BaseModel):
+    id: int
+    title: str
+    name: str
+    name_cn: str
+    air_date: str | None
+    cover: str | None
+    cover_large: str | None
+    score: float | None
+    rank: int | None
+    watching: int
+    summary: str
+    url: str
+
+
+class SearchResponse(BaseModel):
+    items: list[AnimeSummary]
+    total: int
+    limit: int
+    offset: int
+
+
+class AnimeTag(BaseModel):
+    name: str
+    count: int
+
+
+class AnimeDetailData(BaseModel):
+    """存进缓存的番剧详情内容（不含 fetched_at / stale）。"""
+
+    id: int
+    title: str
+    name: str
+    name_cn: str
+    summary: str
+    air_date: str | None
+    eps: int | None
+    total_episodes: int | None
+    cover: str | None
+    cover_large: str | None
+    score: float | None
+    rank: int | None
+    watching: int
+    tags: list[AnimeTag]
+    url: str
+
+
+class AnimeDetail(AnimeDetailData):
+    fetched_at: datetime
+    stale: bool = False
 
 
 # ---------- 解析 Bangumi 原始数据 ----------
@@ -259,3 +318,190 @@ async def get_calendar(
 def _recent() -> datetime:
     """强制刷新时，10 秒内刚刷新过的结果直接复用，避免连点刷新按钮重复请求。"""
     return utc_now() - timedelta(seconds=10)
+
+
+# ---------- 搜索与番剧详情 ----------
+
+
+def _extract_subject_common(raw: dict[str, Any]) -> dict[str, Any]:
+    """从 Bangumi v0 subject 对象提取公共字段（兼容 search 与 detail 返回）。"""
+    images = raw.get("images") if isinstance(raw.get("images"), dict) else {}
+    rating = raw.get("rating") if isinstance(raw.get("rating"), dict) else {}
+    collection = raw.get("collection") if isinstance(raw.get("collection"), dict) else {}
+
+    subject_id = int(raw["id"])
+    name = html.unescape(str(raw.get("name") or ""))
+    name_cn = html.unescape(str(raw.get("name_cn") or ""))
+    summary = html.unescape(str(raw.get("summary") or "")).strip()
+
+    cover_raw = images.get("common") or images.get("medium") or raw.get("image")
+    cover_large_raw = images.get("large") or cover_raw
+
+    raw_score = rating.get("score", raw.get("score"))
+    score = float(raw_score) if raw_score else None
+
+    raw_rank = rating.get("rank", raw.get("rank"))
+    rank = int(raw_rank) if raw_rank else None
+
+    air_date = raw.get("date") or raw.get("air_date") or None
+    if air_date is not None:
+        air_date = str(air_date).strip() or None
+
+    return {
+        "id": subject_id,
+        "title": name_cn or name,
+        "name": name,
+        "name_cn": name_cn,
+        "summary": summary,
+        "air_date": air_date,
+        "cover": _https(cover_raw),
+        "cover_large": _https(cover_large_raw),
+        "score": score,
+        "rank": rank,
+        "watching": int(collection.get("doing") or 0),
+        "url": _https(raw.get("url")) or f"https://bgm.tv/subject/{subject_id}",
+    }
+
+
+def _parse_search_response(raw: Any, limit: int, offset: int) -> SearchResponse:
+    if not isinstance(raw, dict) or not isinstance(raw.get("data"), list):
+        raise BangumiError("Bangumi 返回的搜索结果格式不正确")
+
+    items: list[AnimeSummary] = []
+    for raw_item in raw["data"]:
+        if not isinstance(raw_item, dict):
+            continue
+        try:
+            items.append(AnimeSummary(**_extract_subject_common(raw_item)))
+        except (KeyError, TypeError, ValueError, ValidationError):
+            logger.warning("跳过格式异常的搜索条目：%r", str(raw_item)[:200])
+
+    total = raw.get("total")
+    return SearchResponse(
+        items=items,
+        total=int(total) if isinstance(total, int) and total >= 0 else len(items),
+        limit=limit,
+        offset=offset,
+    )
+
+
+def _parse_subject_detail(raw: Any) -> AnimeDetailData:
+    if not isinstance(raw, dict) or "id" not in raw:
+        raise BangumiError("Bangumi 返回的番剧详情格式不正确")
+
+    common = _extract_subject_common(raw)
+
+    raw_tags = raw.get("tags") if isinstance(raw.get("tags"), list) else []
+    tags: list[AnimeTag] = []
+    for tag in raw_tags:
+        if not isinstance(tag, dict) or not tag.get("name"):
+            continue
+        try:
+            tags.append(
+                AnimeTag(
+                    name=html.unescape(str(tag["name"])),
+                    count=int(tag.get("count") or 0),
+                )
+            )
+        except (TypeError, ValueError, ValidationError):
+            continue
+    tags.sort(key=lambda t: t.count, reverse=True)
+
+    eps = raw.get("eps")
+    total_episodes = raw.get("total_episodes")
+
+    return AnimeDetailData(
+        **common,
+        eps=int(eps) if isinstance(eps, int) and eps > 0 else None,
+        total_episodes=(
+            int(total_episodes) if isinstance(total_episodes, int) and total_episodes > 0 else None
+        ),
+        tags=tags[:12],
+    )
+
+
+async def search_anime(
+    client: httpx.AsyncClient, keyword: str, limit: int = 20, offset: int = 0
+) -> SearchResponse:
+    """按关键词搜索动画条目（Bangumi v0 search API，type=2 仅搜动画）。"""
+    try:
+        response = await client.post(
+            SEARCH_URL,
+            params={"limit": limit, "offset": offset},
+            json={"keyword": keyword, "filter": {"type": [2]}},
+        )
+        response.raise_for_status()
+        raw = response.json()
+    except httpx.TimeoutException as exc:
+        raise BangumiError("连接 Bangumi 超时，请检查网络或代理设置（ANIPLAY_PROXY）") from exc
+    except httpx.HTTPStatusError as exc:
+        raise BangumiError(
+            f"Bangumi 搜索返回错误状态码 {exc.response.status_code}，请稍后再试"
+        ) from exc
+    except httpx.HTTPError as exc:
+        raise BangumiError(
+            f"无法连接 Bangumi：{exc.__class__.__name__}，请检查网络或代理设置（ANIPLAY_PROXY）"
+        ) from exc
+    except ValueError as exc:
+        raise BangumiError("Bangumi 返回的搜索结果不是有效的 JSON") from exc
+    return _parse_search_response(raw, limit=limit, offset=offset)
+
+
+async def _fetch_subject_detail(client: httpx.AsyncClient, subject_id: int) -> AnimeDetailData:
+    url = SUBJECT_URL_TEMPLATE.format(subject_id=subject_id)
+    try:
+        response = await client.get(url)
+        if response.status_code == 404:
+            raise BangumiNotFoundError(f"Bangumi 上没有找到编号为 {subject_id} 的番剧")
+        response.raise_for_status()
+        raw = response.json()
+    except BangumiNotFoundError:
+        raise
+    except httpx.TimeoutException as exc:
+        raise BangumiError("连接 Bangumi 超时，请检查网络或代理设置（ANIPLAY_PROXY）") from exc
+    except httpx.HTTPStatusError as exc:
+        raise BangumiError(
+            f"Bangumi 返回错误状态码 {exc.response.status_code}，请稍后再试"
+        ) from exc
+    except httpx.HTTPError as exc:
+        raise BangumiError(
+            f"无法连接 Bangumi：{exc.__class__.__name__}，请检查网络或代理设置（ANIPLAY_PROXY）"
+        ) from exc
+    except ValueError as exc:
+        raise BangumiError("Bangumi 返回的番剧详情不是有效的 JSON") from exc
+    return _parse_subject_detail(raw)
+
+
+async def get_anime_detail(
+    db: aiosqlite.Connection,
+    client: httpx.AsyncClient,
+    subject_id: int,
+    force_refresh: bool = False,
+) -> AnimeDetail:
+    """获取单部番剧详情，优先使用本地缓存；失败时若有旧缓存则降级返回。"""
+    cache_key = f"bangumi:subject:{subject_id}"
+    cached: tuple[AnimeDetailData, datetime, bool] | None = None
+
+    entry = await read_cache(db, cache_key)
+    if entry is not None:
+        try:
+            data = AnimeDetailData.model_validate_json(entry.payload)
+            cached = (data, entry.fetched_at, entry.is_fresh())
+        except ValidationError:
+            logger.warning("番剧详情缓存已损坏（%s），将重新获取", cache_key)
+
+    if cached and not force_refresh and cached[2]:
+        return AnimeDetail(**cached[0].model_dump(), fetched_at=cached[1])
+
+    try:
+        data = await _fetch_subject_detail(client, subject_id)
+    except BangumiNotFoundError:
+        raise
+    except BangumiError as exc:
+        if cached is not None:
+            logger.warning("刷新番剧详情失败，先返回旧缓存（%s）：%s", subject_id, exc)
+            return AnimeDetail(**cached[0].model_dump(), fetched_at=cached[1], stale=True)
+        raise
+
+    entry = await write_cache(db, cache_key, data.model_dump_json(), SUBJECT_CACHE_TTL)
+    return AnimeDetail(**data.model_dump(), fetched_at=entry.fetched_at)

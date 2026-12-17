@@ -118,4 +118,4 @@ INFO:     Uvicorn running on http://127.0.0.1:8001 (Press CTRL+C to quit)
 - **如果以后把仓库改成私有**：Repository 填 `https://<GitHub 令牌>@github.com/Willleen/AniPlay.git`。令牌在 GitHub → Settings → Developer settings → Personal access tokens 里创建，只给这个仓库的只读权限（Contents: Read）。homedroid 只在拉取代码时使用令牌，不会把它写进代码目录。
 - **端口被占用**：Port 创建后不能改，只能删掉部署再用别的端口重建（1024～65535，避开保留端口和其他模块用的端口）。删除部署不会删掉 `/var/lib/aniplay` 里的数据。
 - **数据库不见了**：检查 `ANIPLAY_DATA_DIR` 是否设置成 `/var/lib/aniplay`。删除部署不会删掉 `/var/lib/aniplay`。
-- **网页界面**：目前部署的只有后端接口。网页界面要等计划 1.7 做完（后端直接托管前端），到时再更新本文。
+- **网页界面**：后端会自动查找 `/var/lib/aniplay/frontend`（以及 `ANIPLAY_FRONTEND_DIR` 或仓库内的 `frontend/dist`）来托管前端网页。把在 Mac 上构建好的 `frontend/dist` 同步到手机的 `/var/lib/aniplay/frontend` 后，打开 <http://127.0.0.1:8001>（或 Tailscale 地址）即可直接浏览完整网页，且重新部署代码时不会被 `git clean` 删掉。

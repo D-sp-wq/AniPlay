@@ -204,8 +204,10 @@ flowchart TD
   - Vue 3 + Vite 8 + Tailwind 4（JavaScript，不用 TypeScript，降低上手难度）；路由用 `#` 形式网址（如 `/#/settings`），1.7 托管时后端无需额外配置；接口统一经 `src/api/` 调用；导航栏右侧圆点显示后端连接状态；首页目前是占位页，1.5 替换为日历
 - [x] 1.5 前端每日新番日历页，前后端联调跑通
   - 按星期 Tab 切换（默认今天）+「全部」Tab；支持按热度/评分排序、关键词快速筛选、手动刷新与旧缓存降级提示；点击卡片弹出预览弹窗并支持跳转 Bangumi
-- [ ] 1.6 番剧搜索 + 详情页（后端 API + 前端页面）
-- [ ] 1.7 FastAPI 托管前端构建产物 `frontend/dist`，实现单进程运行；确定构建产物送到手机的方式（推荐：Mac 上打包含 `dist` 的压缩包，用 homedroid 部署的上传功能；备选：单独的发布分支）
+- [x] 1.6 番剧搜索 + 详情页（后端 API + 前端页面）
+  - 后端：`GET /api/anime/search`（Bangumi v0 动画搜索）与 `GET /api/anime/{id}`（带 6h 缓存与降级）；前端：搜索页（支持分页）与番剧详情页
+- [x] 1.7 FastAPI 托管前端构建产物 `frontend/dist`，实现单进程运行；确定构建产物送到手机的方式（推荐：Mac 上打包含 `dist` 的压缩包，用 homedroid 部署的上传功能；备选：单独的发布分支）
+  - FastAPI 按 `ANIPLAY_FRONTEND_DIR` → `frontend/dist` → `ANIPLAY_DATA_DIR/frontend` 优先级自动托管前端；手机上放在 `/var/lib/aniplay/frontend` 以跨 git 重新部署保留
 
 ### Phase 2：资源检索 + qBittorrent 一键下载（能手动下）
 - [ ] 开工前：在本地试跑 AutoBangumi，逐个模块确认哪些可直接借鉴、哪些需重做（见 2.5 节），并创建 `THIRD_PARTY_NOTICES.md`

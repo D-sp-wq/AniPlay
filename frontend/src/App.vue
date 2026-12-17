@@ -3,7 +3,10 @@
 import BackendStatus from './components/BackendStatus.vue'
 
 // 导航栏上的链接。新增页面后在这里加一项
-const navLinks = [{ to: '/', label: '新番日历' }]
+const navLinks = [
+  { to: '/', label: '新番日历' },
+  { to: '/search', label: '搜索' },
+]
 </script>
 
 <template>

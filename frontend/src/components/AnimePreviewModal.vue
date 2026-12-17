@@ -155,13 +155,20 @@ onBeforeUnmount(unlockScroll)
             </div>
 
             <div class="flex flex-wrap items-center gap-2.5 pt-1">
+              <RouterLink
+                :to="`/anime/${anime.id}`"
+                class="inline-flex items-center justify-center rounded-lg bg-indigo-600 px-4 py-2 text-sm font-medium text-white transition hover:bg-indigo-500"
+                @click="emit('close')"
+              >
+                查看详情
+              </RouterLink>
               <a
                 :href="anime.url"
                 target="_blank"
                 rel="noopener noreferrer"
-                class="inline-flex items-center justify-center rounded-lg bg-indigo-600 px-4 py-2 text-sm font-medium text-white transition hover:bg-indigo-500"
+                class="inline-flex items-center justify-center rounded-lg border border-slate-200 bg-white px-4 py-2 text-sm font-medium text-slate-700 transition hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
               >
-                去 Bangumi 查看 ↗
+                Bangumi ↗
               </a>
               <button
                 type="button"
