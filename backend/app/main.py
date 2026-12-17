@@ -16,7 +16,8 @@ from app import __version__
 from app.config import Settings, get_settings
 from app.database import init_db
 from app.http_client import create_http_client
-from app.routers import health
+from app.routers import calendar, health
+from app.services.bangumi import RefreshGuard
 
 logger = logging.getLogger("aniplay")
 
@@ -37,7 +38,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     app = FastAPI(title="AniPlay", version=__version__, lifespan=lifespan)
     app.state.settings = settings
+    # 防止重复请求 Bangumi：同时只刷新一次，失败后短时间内不反复重试
+    app.state.calendar_guard = RefreshGuard()
     app.include_router(health.router)
+    app.include_router(calendar.router)
     return app
 
 
