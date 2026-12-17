@@ -45,7 +45,7 @@ PIP_ONLY_BINARY=:all:
 
 - `ANIPLAY_DATA_DIR`：**必须设置**。数据库会存在 `/var/lib/aniplay/aniplay.db`。不设置的话，数据库会放在部署目录里，而 homedroid 每次更新部署都会清空部署目录里不属于 Git 的文件，数据就丢了。
 - `PIP_ONLY_BINARY=:all:`：只安装预编译好的依赖包（手机上没有编译器）。如果某个依赖的最新版没有手机能用的预编译包，pip 会自动退回到有预编译包的旧版本，实在找不到才会报 `No matching distribution found`。
-- 如果在手机上访问 Bangumi 需要代理，再加一行 `ANIPLAY_PROXY=http://代理地址:端口`。
+- **在国内网络下必须配置代理**（Bangumi 被屏蔽，见第 4 节第 3 项）：再加一行 `ANIPLAY_PROXY=http://代理地址:端口`。
 - **不要**在手机上创建 `backend/.env`：更新部署时它会被删掉，所有配置都写在这里的环境变量里。
 - 环境变量里**不用**写 `ANIPLAY_PORT`：homedroid 会把上面 Port 一栏的值通过 `PORT` 传给 AniPlay。homedroid 还会传 `HOST=0.0.0.0`，AniPlay 故意不读取它，默认只监听 `127.0.0.1`（原因见 `PLAN.md` 4.5 节）。
 
@@ -96,15 +96,17 @@ INFO:     Uvicorn running on http://127.0.0.1:8001 (Press CTRL+C to quit)
 
 ## 4. 测试结果记录
 
+第一次部署：2026-12-17，由 Claude 通过 adb 和 homedroid 控制台完成（部署名 `aniplay`，端口 8001，提交 `77a94e4`）。
+
 | 项目 | 结果 | 日期 / 备注 |
 | :--- | :--- | :--- |
-| 1. 依赖安装 | | |
-| 2. `/api/health` | | |
-| 3. `/api/calendar` | | |
-| 4. 更新部署后数据保留 | | |
-| 5. Tailscale 访问 | | |
-| 6. 局域网访问 | | |
-| 7. qBittorrent / 文件移动 | | |
+| 1. 依赖安装 | ✅ 通过 | 12-17。30 个包全部使用 `musllinux_aarch64` 预编译包，没有编译，用时约 1 分钟 |
+| 2. `/api/health` | ✅ 通过 | 12-17。`{"status":"ok","schema_version":1}`，数据库在 `/var/lib/aniplay/aniplay.db` |
+| 3. `/api/calendar` | ❌ 需要代理 | 12-17。国内网络下 Bangumi（`api.bgm.tv`、`lain.bgm.tv`）被屏蔽：域名被解析到错误地址，用正确 IP 连接也会被切断。手机上必须设置 `ANIPLAY_PROXY` |
+| 4. 更新部署后数据保留 | ✅ 通过 | 12-17。Redeploy 后进程重启，数据库文件不变，升级脚本没有重复执行 |
+| 5. Tailscale 访问 | ⏳ 未测 | 12-17。手机上的 Tailscale 还没登录（`NeedsLogin`），需要本人登录账号 |
+| 6. 局域网访问 | ➖ 跳过 | 默认只监听 `127.0.0.1`，局域网访问 `:8001` 不通，符合预期；同一局域网能打开 homedroid 控制台 `:8800`，说明网络本身是通的 |
+| 7. qBittorrent / 文件移动 | 🔶 部分通过 | 12-17。手机本机能访问 `127.0.0.1:8081`，未登录时返回 Forbidden（需要登录，符合预期）；部署进程能读取 qB 密码文件；`/media/Downloads` 与 `/media/Anime` 在同一存储上，移动是瞬间完成的改名。用真实视频测试 Jellyfin 识别，留到 Phase 2 |
 
 ---
 
