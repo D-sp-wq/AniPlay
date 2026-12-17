@@ -1,0 +1,58 @@
+#!/bin/bash
+# AniPlay 代理的守护进程：mihomo 退出后 5 秒自动重启。
+# 由 `aniplay-proxy start` 启动，不要直接运行。
+PIDFILE=/run/aniplay-proxy.pid
+LOG=/var/log/mihomo.log
+CONF=/etc/mihomo/config.yaml
+MAX_LOG_BYTES=$((5 * 1024 * 1024))
+
+umask 027   # 日志只有 root（和 adm 组）能读
+touch "$LOG" && chmod 640 "$LOG"
+log() { echo "$(date '+%F %T') $*" >>"$LOG"; }
+
+# 日志轮换：每 10 分钟检查一次，超过 5 MB 就复制到 mihomo.log.1 再清空原文件
+# （mihomo 一直以追加方式写日志，清空后会从头继续写，不需要重启 mihomo）
+rotate_loop() {
+  while true; do
+    sleep 600
+    if [ -f "$LOG" ] && [ "$(stat -c %s "$LOG")" -gt "$MAX_LOG_BYTES" ]; then
+      cp -f "$LOG" "$LOG.1" && : >"$LOG"
+    fi
+  done
+}
+
+stop_all() {
+  log "收到停止信号"
+  [ -n "$rotator" ] && kill "$rotator" 2>/dev/null
+  [ -n "$child" ] && kill "$child" 2>/dev/null
+  pkill -u mihomo -x mihomo 2>/dev/null   # 兜底：确保不留下孤儿 mihomo
+  rm -f "$PIDFILE"
+  exit 0
+}
+
+echo $$ >"$PIDFILE"
+child=""
+rotator=""
+trap stop_all TERM INT
+rotate_loop </dev/null >/dev/null 2>&1 &
+rotator=$!
+
+while true; do
+  if [ ! -f "$CONF" ]; then
+    log "还没有设置订阅，请运行：sudo aniplay-proxy subscription"
+    sleep 30 & child=$!; wait "$child"; child=""
+    continue
+  fi
+  log "启动 mihomo"
+  # 用没有特权的 mihomo 用户运行；aid_inet 组让它能在 Android 上联网。
+  # 输出里的所有网址都替换掉，保证订阅链接不会出现在日志里。
+  setpriv --reuid=mihomo --regid=mihomo --init-groups \
+    /usr/local/bin/mihomo -d /var/lib/mihomo -f "$CONF" \
+    > >(sed -u -E 's#[a-zA-Z][a-zA-Z0-9+.-]*://[^[:space:]"]+#<网址已隐藏>#g' >>"$LOG") 2>&1 &
+  child=$!
+  wait "$child"
+  code=$?
+  child=""
+  log "mihomo 已退出（代码 $code），5 秒后重启"
+  sleep 5 & child=$!; wait "$child"; child=""
+done

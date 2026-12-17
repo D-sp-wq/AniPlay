@@ -1,0 +1,162 @@
+#!/bin/bash
+# AniPlay 专用代理（mihomo）管理命令，装在手机的 Debian 里。
+# 用法：sudo aniplay-proxy <命令>   （不带命令时显示帮助）
+set -uo pipefail
+
+CONF_DIR=/etc/mihomo
+CONF=$CONF_DIR/config.yaml
+TEMPLATE=$CONF_DIR/config.template.yaml
+DATA_DIR=/var/lib/mihomo
+PIDFILE=/run/aniplay-proxy.pid
+LOCKFILE=/run/aniplay-proxy.lock
+LOG=/var/log/mihomo.log
+RUNNER=/usr/local/lib/aniplay-proxy/run
+PROXY=http://127.0.0.1:7890
+TEST_URL=https://api.bgm.tv/calendar
+
+usage() {
+  cat <<'HELP'
+用法：sudo aniplay-proxy <命令>
+  subscription  设置或更换订阅链接（粘贴时屏幕上不会显示）
+  status        查看运行状态，并测试能否访问 Bangumi
+  start         启动代理
+  restart       重启代理（例如更新订阅后）
+  stop          停止代理（手机重启后仍会自动启动）
+  log           查看最近的日志（日志里的网址已隐藏）
+HELP
+}
+
+require_root() {
+  if [ "$(id -u)" != 0 ]; then
+    echo "需要管理员权限，请这样运行：sudo aniplay-proxy $1"
+    exit 1
+  fi
+}
+
+supervisor_running() {
+  # Debian 里的 /run 不是内存盘，手机重启后旧的 pid 文件还在，而那个 pid 可能已经被别的进程用了，
+  # 所以除了进程存在，还要确认它确实是我们的守护进程
+  local pid
+  pid=$(cat "$PIDFILE" 2>/dev/null) || return 1
+  [[ "$pid" =~ ^[0-9]+$ ]] || return 1
+  tr '\0' ' ' <"/proc/$pid/cmdline" 2>/dev/null | grep -q "$RUNNER"
+}
+
+mihomo_running() {
+  pgrep -u mihomo -x mihomo >/dev/null
+}
+
+test_proxy() {
+  # 通过代理访问 Bangumi，最多等 timeout 秒
+  local timeout=${1:-15} code
+  code=$(curl -s -o /dev/null -m "$timeout" -x "$PROXY" -w '%{http_code}' "$TEST_URL" || true)
+  if [ "$code" = 200 ]; then
+    echo "✅ 通过代理访问 Bangumi 正常"
+    return 0
+  fi
+  echo "❌ 通过代理访问 Bangumi 失败（HTTP 状态：${code:-无响应}）"
+  return 1
+}
+
+cmd_start() {
+  # 加锁，防止开机脚本和手动启动同时进行，启动出两个守护进程
+  exec 9>"$LOCKFILE"
+  flock -w 10 9 || { echo "另一个启动操作正在进行，请稍后再试"; return 1; }
+  if supervisor_running; then
+    echo "代理已经在运行"
+    exec 9>&-
+    return 0
+  fi
+  rm -f "$PIDFILE"   # 清掉上次留下的过期 pid 文件
+  setsid "$RUNNER" </dev/null >/dev/null 2>&1 9>&- &
+  for _ in 1 2 3 4 5 6 7 8 9 10; do [ -f "$PIDFILE" ] && break; sleep 0.2; done
+  exec 9>&-
+  sleep 1
+  if supervisor_running; then echo "代理已启动"; else echo "启动失败，请运行 sudo aniplay-proxy log 查看原因"; return 1; fi
+}
+
+cmd_stop() {
+  if ! supervisor_running; then
+    echo "代理没有在运行"
+    return 0
+  fi
+  kill "$(cat "$PIDFILE")"
+  for _ in $(seq 1 20); do supervisor_running || mihomo_running || break; sleep 0.5; done
+  if supervisor_running || mihomo_running; then
+    echo "代理没有完全停止，请稍后运行 sudo aniplay-proxy status 再看看"
+    return 1
+  fi
+  echo "代理已停止"
+}
+
+cmd_restart() {
+  if supervisor_running; then
+    # 只结束 mihomo 本身，守护进程会在 5 秒后把它重新拉起来
+    pkill -u mihomo -x mihomo || true
+    echo "正在重启代理…"
+  else
+    cmd_start
+  fi
+}
+
+cmd_status() {
+  if supervisor_running; then echo "守护进程：运行中（pid $(cat "$PIDFILE")）"; else echo "守护进程：未运行"; fi
+  local pid rss
+  pid=$(pgrep -u mihomo -x mihomo | head -1 || true)
+  if [ -n "$pid" ]; then
+    rss=$(awk '/VmRSS/{print $2}' "/proc/$pid/status" 2>/dev/null); rss=${rss:-0}
+    echo "mihomo：运行中（pid $pid，内存 $(( rss / 1024 )) MB）"
+  else
+    echo "mihomo：未运行"
+  fi
+  [ -f "$CONF" ] && echo "订阅：已设置" || echo "订阅：还没有设置，请运行 sudo aniplay-proxy subscription"
+  echo "监听端口："
+  ss -ltnH 2>/dev/null | awk '{print "  " $4}' | grep -E ':7890$' || echo "  （没有监听 7890）"
+  test_proxy 15
+}
+
+cmd_subscription() {
+  [ -f "$TEMPLATE" ] || { echo "找不到配置模板 $TEMPLATE，请先运行安装脚本"; exit 1; }
+  local url
+  read -r -s -p "请粘贴订阅链接，然后按回车（屏幕上不会显示）：" url
+  echo
+  url="${url#"${url%%[![:space:]]*}"}"; url="${url%"${url##*[![:space:]]}"}"   # 去掉首尾空格
+  if [[ ! "$url" =~ ^https?:// ]]; then
+    echo "这看起来不是订阅链接（应以 http:// 或 https:// 开头），没有做任何修改"
+    exit 1
+  fi
+  # YAML 单引号字符串里，单引号要写成两个
+  local escaped=${url//\'/\'\'}
+  shopt -u patsub_replacement 2>/dev/null || true   # 防止链接里的 & 被当成特殊符号
+  local content
+  content=$(<"$TEMPLATE")
+  content=${content//__SUBSCRIPTION_URL__/"$escaped"}
+  local tmp
+  tmp=$(mktemp "$CONF_DIR/.config.XXXXXX")
+  printf '%s\n' "$content" >"$tmp"
+  chown root:mihomo "$tmp"
+  chmod 640 "$tmp"
+  mv -f "$tmp" "$CONF"
+  rm -rf "$DATA_DIR/providers"   # 清掉旧订阅的缓存
+  echo "订阅已保存。正在启动代理并测试，最多需要 1 分钟…"
+  if supervisor_running; then cmd_restart >/dev/null; else cmd_start >/dev/null; fi
+  for _ in $(seq 1 12); do
+    sleep 5
+    test_proxy 10 >/dev/null 2>&1 && { test_proxy 10; return 0; }
+  done
+  test_proxy 15 || echo "可以运行 sudo aniplay-proxy log 查看原因，或把这段输出发给 Claude"
+}
+
+cmd_log() {
+  tail -n 50 "$LOG" 2>/dev/null || echo "还没有日志"
+}
+
+case "${1:-}" in
+  subscription) require_root subscription; cmd_subscription ;;
+  status) cmd_status ;;
+  start) require_root start; cmd_start ;;
+  stop) require_root stop; cmd_stop ;;
+  restart) require_root restart; cmd_restart ;;
+  log) require_root log; cmd_log ;;
+  *) usage ;;
+esac

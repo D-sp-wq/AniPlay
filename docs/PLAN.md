@@ -154,7 +154,8 @@ flowchart TD
 
 ## 4.5 关键约定（贯穿各阶段）
 
-- **网络代理**：Bangumi API、Mikan、Nyaa 在国内常需代理。后端所有外部 HTTP 请求统一通过一个共享的 HTTP 客户端发出，代理地址只从 `ANIPLAY_PROXY` 读取（不自动使用系统代理）；后续设置页可覆盖该值。手机上可指向局域网里其他设备提供的代理。
+- **网络代理**：Bangumi API、Mikan、Nyaa 在国内常需代理。后端所有外部 HTTP 请求统一通过一个共享的 HTTP 客户端发出，代理地址只从 `ANIPLAY_PROXY` 读取（不自动使用系统代理）；后续设置页可覆盖该值。手机上使用 Debian 里常驻的 AniPlay 专用代理 `http://127.0.0.1:7890`（mihomo，只监听本机、不开 TUN/VPN，见 `docs/proxy-mihomo.md`）。
+  - **qBittorrent 永远不走代理**（用户要求，2026-12-17）：qBittorrent 自身不设代理；AniPlay 连接本机 qBittorrent 的客户端**必须单独使用不走代理的连接**，`ANIPLAY_PROXY` 只用于访问外部网站。
 - **监听地址与安全**：
   - 服务默认只监听 `127.0.0.1`。在 homedroid 上，Tailscale 会把外网访问转发到手机的 `127.0.0.1`，所以**只监听 `127.0.0.1` 时仍可通过 Tailscale 访问，但局域网设备访问不到**。需要局域网直连时再设置 `ANIPLAY_HOST=0.0.0.0`。
   - 鉴权**不能信任来自 `127.0.0.1` 的请求**（Tailscale 和隧道的流量都显示为来自本机），所有访问都要校验口令。
@@ -196,6 +197,7 @@ flowchart TD
   - iPad / iPhone 通过 Tailscale 能打开 `/api/health` 与 Jellyfin；临时设置 `ANIPLAY_HOST=0.0.0.0` 后，局域网也能打开 `/api/health`（验证完改回）。
   - 结果写入 `docs/deploy-homedroid.md`。
   - **2026-12-17 首次部署结果**：依赖安装、`/api/health`、重新部署后数据保留均通过；qBittorrent 可从本机访问，下载目录与媒体库在同一存储上。**未完成**：① 国内网络下 Bangumi 被屏蔽（DNS 污染 + 连接被切断），手机上需要一个常驻代理供 `ANIPLAY_PROXY` 使用；② 手机上的 Tailscale 尚未登录，iPad / iPhone 远程访问未测。
+  - **2026-12-17 代理**：①已解决。手机 Debian 里装了 AniPlay 专用的 mihomo 代理（只监听 `127.0.0.1:7890`，qBittorrent 不走代理），部署加上 `ANIPLAY_PROXY` 后 `/api/calendar` 返回本季 114 部。详见 `docs/plan-proxy.md`、`docs/proxy-mihomo.md`。另外发现：手机重启后必须先解锁一次，所有服务才会启动。
 - [x] 1.3 对接 Bangumi.tv 每日放送接口，提供新番日历 API（含 `metadata_cache` 本地缓存）
   - 接口：`GET /api/calendar`（`?refresh=true` 强制刷新），返回固定 7 天、按在看人数排序；缓存 6 小时，Bangumi 连不上时返回旧缓存并标记 `stale: true`，失败后 5 分钟内不反复重试
 - [x] 1.4 搭建 `frontend/` Vue 3 + Vite + Tailwind 骨架（开发时 Vite 代理 `/api` 到后端）
@@ -209,7 +211,7 @@ flowchart TD
 - [ ] 开工前：在本地试跑 AutoBangumi，逐个模块确认哪些可直接借鉴、哪些需重做（见 2.5 节），并创建 `THIRD_PARTY_NOTICES.md`
 - [ ] 实现资源站适配器基类，首批支持 Mikan（蜜柑计划）与 DMHY（动漫花园）
 - [ ] 实现番剧标题解析引擎（提取番名、集数、字幕组、分辨率、编码、字幕形式；借鉴 AutoBangumi `raw_parser.py` 的规则，`anitopy` 兜底）
-- [ ] 实现下载器抽象基类 `BaseDownloader` 与 **qBittorrent 适配器**（基于 `qbittorrent-api`）：登录（homedroid 的 qB 即使来自本机也要求登录，密码填在 AniPlay 配置里）、按 `aniplay` 分类添加种子（同时设置分享率上限 0、做种时间上限 0）、查询进度、暂停/删除（删除时可选择保留文件）
+- [ ] 实现下载器抽象基类 `BaseDownloader` 与 **qBittorrent 适配器**（基于 `qbittorrent-api`）：登录（homedroid 的 qB 即使来自本机也要求登录，密码填在 AniPlay 配置里；**连接 qB 用单独的、不走 `ANIPLAY_PROXY` 的 HTTP 客户端**）、按 `aniplay` 分类添加种子（同时设置分享率上限 0、做种时间上限 0）、查询进度、暂停/删除（删除时可选择保留文件）
 - [ ] 下载任务按 `info_hash` 去重
 - [ ] 前端番剧详情页集成资源搜索筛选 + 一键下载 + 下载管理页（进度/速度/暂停/删除）
 - [ ] 访问口令：所有请求都要校验（包括来自 `127.0.0.1` 的请求），防止通过局域网或 Tailscale 被他人操控下载
@@ -243,7 +245,10 @@ AniPlay/
 ├── requirements.txt            # homedroid 部署入口：引用 backend/requirements.txt（1.2 创建）
 ├── docs/
 │   ├── PLAN.md                 # 本文档：架构设计与进度跟踪
-│   └── deploy-homedroid.md     # 手机（homedroid）部署指南（1.2 创建）
+│   ├── deploy-homedroid.md     # 手机（homedroid）部署指南（1.2 创建）
+│   ├── plan-proxy.md           # 手机专用代理的任务计划与验收记录
+│   └── proxy-mihomo.md         # 手机专用代理（mihomo）使用说明
+├── deploy/phone/               # 手机上 mihomo 代理的安装脚本、配置模板、开机脚本（不含订阅链接）
 ├── backend/                    # Python FastAPI 后端
 │   ├── app/
 │   │   ├── main.py             # 启动入口（API、定时任务）

@@ -12,7 +12,7 @@
 - [x] 已安装 qBittorrent、Jellyfin 模块，已打开 Tailscale
 - [x] 已打开「Keep modules alive」和 Battery guard
 - [x] 媒体库目录保持默认（`/media`）。**不要改成其他文件夹**，否则部署里看到的 `/media` 和 qBittorrent、Jellyfin 看到的不是同一个目录
-- [ ] **打开「Start on boot」（开机自启）**：手机重启后 homedroid 和 AniPlay 才会自动运行
+- [x] **打开「Start on boot」（开机自启）**：手机重启后 homedroid 和 AniPlay 才会自动运行。注意：手机重启后必须**先解锁一次**，加密存储解开后服务才能启动（见第 5 节）
 - [ ] Jellyfin 已完成首次设置（第一个打开网页的人会成为管理员）
 
 ---
@@ -45,7 +45,7 @@ PIP_ONLY_BINARY=:all:
 
 - `ANIPLAY_DATA_DIR`：**必须设置**。数据库会存在 `/var/lib/aniplay/aniplay.db`。不设置的话，数据库会放在部署目录里，而 homedroid 每次更新部署都会清空部署目录里不属于 Git 的文件，数据就丢了。
 - `PIP_ONLY_BINARY=:all:`：只安装预编译好的依赖包（手机上没有编译器）。如果某个依赖的最新版没有手机能用的预编译包，pip 会自动退回到有预编译包的旧版本，实在找不到才会报 `No matching distribution found`。
-- **在国内网络下必须配置代理**（Bangumi 被屏蔽，见第 4 节第 3 项）：再加一行 `ANIPLAY_PROXY=http://代理地址:端口`。
+- **在国内网络下必须配置代理**（Bangumi 被屏蔽，见第 4 节第 3 项）：先按 [`proxy-mihomo.md`](./proxy-mihomo.md) 在手机上装好 AniPlay 专用代理，再加一行 `ANIPLAY_PROXY=http://127.0.0.1:7890`（2026-12-17 已加上）。
 - **不要**在手机上创建 `backend/.env`：更新部署时它会被删掉，所有配置都写在这里的环境变量里。
 - 环境变量里**不用**写 `ANIPLAY_PORT`：homedroid 会把上面 Port 一栏的值通过 `PORT` 传给 AniPlay。homedroid 还会传 `HOST=0.0.0.0`，AniPlay 故意不读取它，默认只监听 `127.0.0.1`（原因见 `PLAN.md` 4.5 节）。
 
@@ -102,7 +102,7 @@ INFO:     Uvicorn running on http://127.0.0.1:8001 (Press CTRL+C to quit)
 | :--- | :--- | :--- |
 | 1. 依赖安装 | ✅ 通过 | 12-17。30 个包全部使用 `musllinux_aarch64` 预编译包，没有编译，用时约 1 分钟 |
 | 2. `/api/health` | ✅ 通过 | 12-17。`{"status":"ok","schema_version":1}`，数据库在 `/var/lib/aniplay/aniplay.db` |
-| 3. `/api/calendar` | ❌ 需要代理 | 12-17。国内网络下 Bangumi（`api.bgm.tv`、`lain.bgm.tv`）被屏蔽：域名被解析到错误地址，用正确 IP 连接也会被切断。手机上必须设置 `ANIPLAY_PROXY` |
+| 3. `/api/calendar` | ✅ 通过（经代理） | 12-17。国内网络下 Bangumi（`api.bgm.tv`、`lain.bgm.tv`）被屏蔽：域名被解析到错误地址，用正确 IP 连接也会被切断。在手机 Debian 里装了 AniPlay 专用的 mihomo 代理（见 [`proxy-mihomo.md`](./proxy-mihomo.md)），设置 `ANIPLAY_PROXY=http://127.0.0.1:7890` 后返回 200，本季 114 部，`stale: false`，用时约 4.5 秒 |
 | 4. 更新部署后数据保留 | ✅ 通过 | 12-17。Redeploy 后进程重启，数据库文件不变，升级脚本没有重复执行 |
 | 5. Tailscale 访问 | ⏳ 未测 | 12-17。手机上的 Tailscale 还没登录（`NeedsLogin`），需要本人登录账号 |
 | 6. 局域网访问 | ➖ 跳过 | 默认只监听 `127.0.0.1`，局域网访问 `:8001` 不通，符合预期；同一局域网能打开 homedroid 控制台 `:8800`，说明网络本身是通的 |
@@ -112,6 +112,8 @@ INFO:     Uvicorn running on http://127.0.0.1:8001 (Press CTRL+C to quit)
 
 ## 5. 常见问题
 
+- **手机重启后什么服务都没起来**：Android 的存储是加密的，重启后必须**先解锁一次**手机（输入锁屏密码），homedroid 和 Debian 里的服务才能启动。另外在小米 / HyperOS 等系统上，除了在 homedroid 内打开「Start on boot」，还需在系统设置里给 **homedroid** 开启**「自启动」**并将省电策略设为**「无限制」**。
+- **部署失败，日志里有 `unable to access 'https://github.com/...': Unexpected TLS EOF`**：手机直连 GitHub 时连接偶尔被切断（国内网络常见），与配置无关。再点一次 Redeploy 即可；部署失败时 homedroid 会保留原来正在运行的版本。
 - **部署失败，日志里有 `No matching distribution found`**：某个依赖没有手机能用的预编译包。不要在手机上装编译器，把日志发给 Claude，换一个依赖版本或替代方案。
 - **如果以后把仓库改成私有**：Repository 填 `https://<GitHub 令牌>@github.com/Willleen/AniPlay.git`。令牌在 GitHub → Settings → Developer settings → Personal access tokens 里创建，只给这个仓库的只读权限（Contents: Read）。homedroid 只在拉取代码时使用令牌，不会把它写进代码目录。
 - **端口被占用**：Port 创建后不能改，只能删掉部署再用别的端口重建（1024～65535，避开保留端口和其他模块用的端口）。删除部署不会删掉 `/var/lib/aniplay` 里的数据。

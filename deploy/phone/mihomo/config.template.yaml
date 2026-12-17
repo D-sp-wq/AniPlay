@@ -1,0 +1,51 @@
+# AniPlay 专用代理（mihomo）配置模板。
+# 不要直接编辑 config.yaml：运行 `sudo aniplay-proxy subscription` 会用这个模板生成它，
+# 并把 __SUBSCRIPTION_URL__ 换成你的订阅链接。生成的 config.yaml 含订阅链接，不能提交到 Git。
+#
+# 设计要点（详见 docs/proxy-mihomo.md）：
+# - 只开一个本机端口 127.0.0.1:7890，只有主动设置了这个代理的程序（AniPlay）才会走它；
+# - 不开 TUN / VPN / 透明代理，不改防火墙，所以 qBittorrent 等其他程序完全不受影响；
+# - 不开控制面板端口（external-controller），减少暴露。
+
+mixed-port: 7890          # HTTP 和 SOCKS5 共用这个端口
+bind-address: 127.0.0.1
+allow-lan: false          # 不允许局域网其他设备使用
+mode: rule
+log-level: warning
+ipv6: false
+unified-delay: true
+geo-auto-update: false    # 规则里没有用到 GeoIP，不需要下载地理数据库
+
+proxy-providers:
+  subscription:
+    type: http
+    url: '__SUBSCRIPTION_URL__'
+    path: ./providers/subscription.yaml
+    interval: 86400        # 每 24 小时自动更新一次订阅
+    header:
+      User-Agent:
+        - clash.meta
+    health-check:
+      enable: true
+      url: https://www.gstatic.com/generate_204
+      interval: 600
+
+proxy-groups:
+  - name: 代理
+    type: url-test         # 自动选延迟最低的节点
+    use:
+      - subscription
+    url: https://www.gstatic.com/generate_204
+    interval: 300
+    tolerance: 50
+
+rules:
+  # 本机、局域网、Tailscale 地址一律直连（例如 AniPlay 访问本机的 qBittorrent）
+  - IP-CIDR,127.0.0.0/8,DIRECT,no-resolve
+  - IP-CIDR,10.0.0.0/8,DIRECT,no-resolve
+  - IP-CIDR,172.16.0.0/12,DIRECT,no-resolve
+  - IP-CIDR,192.168.0.0/16,DIRECT,no-resolve
+  - IP-CIDR,100.64.0.0/10,DIRECT,no-resolve
+  - DOMAIN,localhost,DIRECT
+  # 其他（Bangumi、Mikan、Nyaa 等国外网站）全部走代理
+  - MATCH,代理
