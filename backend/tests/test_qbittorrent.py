@@ -234,3 +234,32 @@ def test_info_hash_normalisation_and_target_validation():
     for bad in ["/etc/passwd", "magnet:?xt=a\nhttp://x", "C:\\a.torrent", "http://127.0.0.1/a.torrent"]:
         with pytest.raises(InvalidDownloadTarget):
             validate_target(bad)
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://127.1:8081/x",
+        "http://0x7f.1/x",
+        "http://2130706433/x",
+        "http://localhost./x",
+        "http://a.b.localhost/x",
+        "http://[::ffff:127.0.0.1]/x",
+        "http://[64:ff9b::7f00:1]/x",
+        "http://[::1]/x",
+        "http://192.168.1.100:8081/x",
+        "http://10.0.0.1/x",
+    ],
+)
+def test_ssrf_guard_blocks_loopback_in_every_spelling(url):
+    from app.services.net_safety import UnsafeUrl, ensure_public_http_url
+
+    with pytest.raises(UnsafeUrl):
+        ensure_public_http_url(url)
+
+
+def test_ssrf_guard_allows_normal_public_hosts():
+    from app.services.net_safety import ensure_public_http_url
+
+    for url in ("https://mikanani.me/Download/x.torrent", "http://1.1.1.1/a.torrent", "https://share.dmhy.org/a"):
+        assert ensure_public_http_url(url) == url

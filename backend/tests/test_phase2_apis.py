@@ -217,3 +217,15 @@ def test_settings_validation_and_password_not_sent_to_new_url(tmp_path, monkeypa
         client.post("/api/settings/test-qb", json={"qb_url": "http://attacker.example:9999"})
         assert sent[0][1] == "s3cret"
         assert sent[1] == ("http://attacker.example:9999", "")
+
+
+def test_changing_qb_address_clears_the_saved_password(tmp_path):
+    app = main_module.create_app(Settings(data_dir=tmp_path))
+    with TestClient(app) as client:
+        assert client.put("/api/settings", json={"qb_password": "s3cret"}).json()["qb_password_set"] is True
+        same = client.put("/api/settings", json={"qb_url": client.get("/api/settings").json()["qb_url"]}).json()
+        assert same["qb_password_set"] is True  # 地址没变，密码保留
+        moved = client.put("/api/settings", json={"qb_url": "http://attacker:9"}).json()
+        assert moved["qb_password_set"] is False  # 换了地址：旧密码不跟着走
+        both = client.put("/api/settings", json={"qb_url": "http://nas:8080", "qb_password": "new"}).json()
+        assert both["qb_password_set"] is True

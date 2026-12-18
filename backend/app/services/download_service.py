@@ -3,6 +3,7 @@
 做三件事：按 info_hash 去重、把种子推给 qBittorrent、在数据库里记一条下载任务。
 """
 
+from datetime import datetime, timedelta, timezone
 import aiosqlite
 import httpx
 
@@ -162,3 +163,63 @@ async def push_download(
         raise
     assert task_id is not None
     return task_id
+
+
+# ---- qBittorrent 状态 → AniPlay 任务状态 ----
+
+def map_qb_state(qb_state: str, progress: float) -> str:
+    lowered = qb_state.lower()
+    if progress >= 1.0 or lowered in ("uploading", "stalledup", "queuedup", "forcedup", "pausedup", "stoppedup"):
+        return "completed"
+    if lowered in ("pauseddl", "stoppeddl"):
+        return "paused"
+    if lowered in ("error", "missingfiles"):
+        return "failed"
+    return "downloading"
+
+
+_STALE_AFTER = timedelta(minutes=3)
+STALE_MESSAGE = "qBittorrent 里找不到这个任务，可能添加失败了。请删除后重新下载"
+
+
+def is_stale(created_at: object) -> bool:
+    """任务创建超过几分钟了（数据库里的时间是 UTC）。"""
+    try:
+        created = datetime.strptime(str(created_at), "%Y-%m-%d %H:%M:%S").replace(tzinfo=timezone.utc)
+    except ValueError:
+        return False
+    return datetime.now(timezone.utc) - created > _STALE_AFTER
+
+
+async def sync_task_states(db, rows, torrents) -> None:
+    """把 qBittorrent 里的进度/状态写回数据库（列表页是实时合并的，这里让别的页面也能读到真实数据）。"""
+    by_hash = {t.gid: t for t in torrents if t.gid}
+    for row in rows:
+        target = str(row["external_gid"] or row["info_hash"] or "").lower()
+        live = by_hash.get(target) if target else None
+        if live is not None:
+            status = map_qb_state(live.state, live.progress)
+            message = (
+                f"qBittorrent 报告出错（状态：{live.state}）。常见原因：下载目录不可写、磁盘已满或文件被移走"
+                if status == "failed"
+                else None
+            )
+            await db.execute(
+                """
+                UPDATE download_tasks
+                SET status = ?, progress = ?, error_message = ?,
+                    size_bytes = CASE WHEN ? > 0 THEN ? ELSE size_bytes END
+                WHERE id = ? AND organize_status = 'pending'
+                """,
+                (status, live.progress, message, live.size_bytes, live.size_bytes, row["id"]),
+            )
+        elif (
+            row["status"] == "downloading"
+            and not row["organize_plan"]
+            and is_stale(row["created_at"])
+        ):
+            await db.execute(
+                "UPDATE download_tasks SET status = 'failed', error_message = ? WHERE id = ?",
+                (STALE_MESSAGE, row["id"]),
+            )
+    await db.commit()

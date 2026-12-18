@@ -307,3 +307,20 @@ def test_other_websites_cannot_write_but_same_origin_and_extra_origins_can(tmp_p
         assert client.put("/api/settings", json={"auto_organize": True}, headers=extra).status_code == 200
         # 读取不受这条限制（浏览器自己会因为没有跨域头而读不到内容）；没有 Origin 的工具（curl、桌面端）也正常
         assert client.get("/api/settings", headers={**auth, "Origin": "http://evil.example"}).status_code == 200
+
+
+def test_unknown_domains_and_cross_site_fetches_are_rejected(tmp_path):
+    """域名重绑定：攻击者的域名解析到手机的 IP，Origin 和 Host 一致，但 Host 不是我们认识的。"""
+    app, _ = make_app(tmp_path, allowed_hosts="phone.example.org")
+    with TestClient(app, base_url="http://evil.com:8000") as client:
+        resp = client.get("/api/health")
+        assert resp.status_code == 403 and resp.json()["code"] == "bad_host"
+        assert client.post("/api/auth/skip", headers={"Origin": "http://evil.com:8000"}).status_code == 403
+    with TestClient(app, base_url="http://phone.example.org:8001") as client:
+        assert client.get("/api/health").status_code == 200  # 白名单里的域名
+    for host in ("http://192.168.1.100:8001", "http://localhost:8001", "http://myphone:8001", "http://phone.tailnet.ts.net"):
+        with TestClient(app, base_url=host) as client:
+            assert client.get("/api/health").status_code == 200, host
+    with TestClient(app, base_url="http://192.168.1.100:8001") as client:
+        resp = client.post("/api/auth/skip", headers={"Sec-Fetch-Site": "cross-site"})
+        assert resp.status_code == 403 and resp.json()["code"] == "bad_origin"

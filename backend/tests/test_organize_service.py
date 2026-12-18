@@ -474,3 +474,70 @@ def test_failed_push_leaves_no_task_behind(env, monkeypatch):
     )
     assert resp.status_code == 422
     assert env.client.get("/api/downloads").json()["items"] == []
+
+
+def test_conflicting_subtitle_is_skipped_in_the_plan_without_losing_the_video(env):
+    folder = env.dl / "Ep"
+    folder.mkdir(parents=True)
+    (folder / "[G] 某番 - 05.mkv").write_bytes(b"video")
+    (folder / "[G] 某番 - 05.sc.ass").write_bytes(b"new-subtitle-longer")
+    env.qb.torrents = [torrent(folder)]
+    existing = env.media / "某番" / "Season 01" / "某番 - S01E05.sc.ass"
+    existing.parent.mkdir(parents=True)
+    existing.write_bytes(b"old")
+    task_id = add_task(env, show_title="某番", season=1)
+    body = env.client.post(f"/api/downloads/{task_id}/organize").json()
+    assert body["status"] == "done"  # 字幕冲突只跳过字幕，视频照常整理，任务不会卡成失败
+    assert existing.read_bytes() == b"old"
+    assert (env.media / "某番" / "Season 01" / "某番 - S01E05.mkv").exists()
+    assert "字幕" in row(env, task_id)["organize_note"]
+
+
+def test_failed_stop_seeding_drops_the_journal_so_the_task_is_not_stuck(env):
+    src = make_download(env)
+    env.qb.torrents = [torrent(src)]
+    env.qb.fail_delete = True
+    task_id = add_task(env, show_title="某番", season=1)
+    assert env.client.post(f"/api/downloads/{task_id}/organize").json()["status"] == "failed"
+    assert row(env, task_id)["organize_plan"] is None
+    env.qb.fail_delete = False
+    assert env.client.post(f"/api/downloads/{task_id}/organize").json()["status"] == "done"
+
+
+def test_journalled_task_can_be_force_deleted_and_is_not_replayed_while_qb_is_down(env):
+    src = make_download(env)
+    task_id = add_task(env, show_title="某番", season=1)
+    plan = '{"moves": [{"src": "%s", "dst": "%s", "kind": "video"}], "skipped": []}' % (
+        str(src).replace("\\", "/"),
+        str(env.media / "x.mkv").replace("\\", "/"),
+    )
+    with sqlite3.connect(env.db) as conn:
+        conn.execute("UPDATE download_tasks SET organize_plan = ?, file_path = ? WHERE id = ?", (plan, str(src), task_id))
+    env.qb.unreachable = True
+    body = env.client.post(f"/api/downloads/{task_id}/organize").json()
+    assert body["status"] == "failed" and "连不上" in body["message"]
+    assert src.exists()  # qB 连不上时不搬文件
+    env.qb.fail_delete = True
+    assert env.client.delete(f"/api/downloads/{task_id}").status_code == 409
+    assert env.client.delete(f"/api/downloads/{task_id}?force=true").status_code == 200
+    assert row(env, task_id) is None
+
+
+@pytest.mark.asyncio
+async def test_auto_job_writes_live_progress_back_to_the_database(env):
+    src = make_download(env)
+    env.qb.torrents = [torrent(src, progress=0.4, state="downloading", size=5000)]
+    task_id = add_task(env)
+    from app.services import organize_service
+
+    await organize_service.auto_organize_job(env.app)
+    saved = row(env, task_id)
+    assert saved["status"] == "downloading" and abs(saved["progress"] - 0.4) < 1e-6 and saved["size_bytes"] == 5000
+    progress = env.client.get("/api/anime/999/progress")  # 不存在的番：空
+    assert progress.json()["subscribed"] is False
+    # 任务在 qB 里消失且超过 3 分钟：标记失败，而不是永远“下载中”
+    env.qb.torrents = []
+    with sqlite3.connect(env.db) as conn:
+        conn.execute("UPDATE download_tasks SET created_at = datetime('now', '-10 minutes') WHERE id = ?", (task_id,))
+    await organize_service.auto_organize_job(env.app)
+    assert row(env, task_id)["status"] == "failed"

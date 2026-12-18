@@ -67,6 +67,11 @@ class Settings(BaseSettings):
     # 默认只有页面和接口同源（手机自带的网页、桌面端）以及本机开发服务器能用。
     cors_origins: str = ""
 
+    # 额外允许的访问域名（逗号分隔），例如 Tailscale 的 MagicDNS 名 phone.tailnet.ts.net。
+    # IP 地址、localhost、没有点的内网名（如 myphone）、.local / .lan / .ts.net 结尾的名字默认可用；
+    # 其他域名的请求一律拒绝，防止恶意网站通过“域名重绑定”冒充同源来操控 AniPlay。
+    allowed_hosts: str = ""
+
     # 后台定时任务（目前用于下载完成后自动整理）。测试或调试时可关闭
     scheduler_enabled: bool = True
     # 每隔多少秒检查一次有没有下载完成、等待整理的任务（手机上不宜太频繁）

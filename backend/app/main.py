@@ -6,6 +6,7 @@
 """
 
 import asyncio
+import ipaddress
 import logging
 import sys
 from logging.handlers import RotatingFileHandler
@@ -171,8 +172,26 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         o.strip().rstrip("/") for o in settings.cors_origins.split(",") if o.strip()
     }
 
+    extra_hosts = {h.strip().lower() for h in settings.allowed_hosts.split(",") if h.strip()}
+
     @app.middleware("http")
     async def request_guard(request: Request, call_next):
+        path = request.url.path
+        if (path == "/api" or path.startswith("/api/")) and not _host_allowed(
+            request.headers.get("host", ""), extra_hosts
+        ):
+            return JSONResponse(
+                status_code=403,
+                content={
+                    "detail": "不认识这个访问地址。请用 IP 地址访问，或把域名加进 ANIPLAY_ALLOWED_HOSTS",
+                    "code": "bad_host",
+                },
+            )
+        if request.method in ("POST", "PUT", "PATCH", "DELETE") and request.headers.get("sec-fetch-site") == "cross-site":
+            return JSONResponse(
+                status_code=403,
+                content={"detail": "不允许来自其他网站的请求", "code": "bad_origin"},
+            )
         origin = request.headers.get("origin")
         if (
             origin
@@ -264,6 +283,25 @@ def _mount_frontend(app: FastAPI, settings: Settings) -> None:
         if candidate.is_file() and candidate.is_relative_to(resolved_root):
             return FileResponse(candidate)
         return FileResponse(index_file)
+
+
+_SAFE_HOST_SUFFIXES = (".local", ".lan", ".internal", ".home", ".localdomain", ".localhost", ".ts.net")
+
+
+def _host_allowed(host_header: str, extra: set[str]) -> bool:
+    """Host 头是否是自己人：IP、localhost、内网名、白名单。拒绝其他域名（防域名重绑定）。"""
+    host = urlsplit("//" + host_header).hostname or ""
+    host = host.lower().rstrip(".")
+    if not host or host in extra or host == "localhost":
+        return True
+    try:
+        ipaddress.ip_address(host)
+        return True
+    except ValueError:
+        pass
+    if "." not in host:
+        return True  # 单个词的内网主机名，如 myphone、testserver
+    return host.endswith(_SAFE_HOST_SUFFIXES)
 
 
 def _setup_logging(settings: Settings) -> None:

@@ -116,6 +116,9 @@ async def _organize_task_locked(app: Any, task_id: int) -> OrganizeOutcome:
                 return OrganizeOutcome("not_ready", "下载还没有完成，完成后会自动整理")
             source_text = _source_of(live) or (row["file_path"] or "")
         elif journal is not None:
+            if qb_error is not None:
+                # 清单说种子已经停止做种了，但连不上 qB 没法确认，宁可等一等也不搬文件
+                return OrganizeOutcome("failed", f"连不上 qBittorrent，暂时无法继续整理：{qb_error}")
             source_text = row["file_path"] or ""
         else:
             if qb_error is not None:
@@ -187,6 +190,9 @@ async def _organize_task_locked(app: Any, task_id: int) -> OrganizeOutcome:
                 try:
                     await qb.delete(live.gid, delete_files=False)
                 except DownloaderError as exc:
+                    # 文件一个都没动：清单作废，下次重试会重新生成（否则会带着过期的清单卡住）
+                    await db.execute("UPDATE download_tasks SET organize_plan = NULL WHERE id = ?", (task_id,))
+                    await db.commit()
                     return await _fail(
                         db, task_id, f"停止做种失败，文件没有动：{exc}", finished=True, live=live
                     )
@@ -304,30 +310,32 @@ async def _fail(
 
 
 async def auto_organize_job(app: Any) -> None:
-    """定时任务：找出已经下载完成、还没整理的任务并整理。出错只记日志，不会让服务崩溃。"""
+    """定时任务：同步下载进度，并把已经下载完成、还没整理的任务整理掉。出错只记日志，不会让服务崩溃。"""
     try:
         db = await connect(app.state.settings.db_path)
         try:
             app_settings = await read_app_settings(db)
-            if not app_settings.auto_organize:
-                return
             async with db.execute(
                 """
-                SELECT id, info_hash, external_gid, organize_plan FROM download_tasks
+                SELECT id, info_hash, external_gid, organize_plan, status, created_at
+                FROM download_tasks
                 WHERE organize_status = 'pending' AND downloader = 'qbittorrent'
                 """
             ) as cursor:
                 pending = await cursor.fetchall()
+            if not pending:
+                return
+            try:
+                torrents = await download_service.build_qb(app_settings).list_torrents()
+            except DownloaderError as exc:
+                logger.info("自动整理：连不上 qBittorrent，下次再试（%s）", exc)
+                return
+            # 把 qBittorrent 里的进度/状态写回数据库，状态页和番剧进度页看到的才是真实情况
+            await download_service.sync_task_states(db, pending, torrents)
+            if not app_settings.auto_organize:
+                return
         finally:
             await db.close()
-        if not pending:
-            return
-
-        try:
-            torrents = await download_service.build_qb(app_settings).list_torrents()
-        except DownloaderError as exc:
-            logger.info("自动整理：连不上 qBittorrent，下次再试（%s）", exc)
-            return
         finished_hashes = {t.gid for t in torrents if is_download_finished(t)}
 
         for row in pending:

@@ -23,18 +23,18 @@ async def record_event(
     """写一条活动记录。记录失败只写日志，绝不能影响正事。"""
     try:
         if subscription_id is not None or task_id is not None:
-            # 同一件事反复发生（比如资源站一直连不上）只记一次，别刷屏
+            # 同一件事反复发生（比如资源站一直连不上）只记一次，别刷屏；隔了几个小时再发生就重新记
             async with db.execute(
-                "SELECT kind, message, subscription_id, task_id FROM events ORDER BY id DESC LIMIT 1"
+                """
+                SELECT message FROM events
+                WHERE kind = ? AND subscription_id IS ? AND task_id IS ?
+                  AND created_at > datetime('now', '-6 hours')
+                ORDER BY id DESC LIMIT 1
+                """,
+                (kind, subscription_id, task_id),
             ) as cur:
                 last = await cur.fetchone()
-            if (
-                last is not None
-                and last["kind"] == kind
-                and last["message"] == message[:500]
-                and last["subscription_id"] == subscription_id
-                and last["task_id"] == task_id
-            ):
+            if last is not None and last["message"] == message[:500]:
                 return
         await db.execute(
             """

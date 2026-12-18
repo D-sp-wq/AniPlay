@@ -220,6 +220,9 @@ def build_plan(
         if dst in used_destinations:
             plan.skipped.append(f"{sub.name}：目标字幕名重复，已跳过")
             continue
+        if dst.exists() and not _same_file_size(sub, dst):
+            plan.skipped.append(f"{sub.name}：媒体库里已有同名的另一个字幕（{dst.name}），已跳过")
+            continue
         used_destinations[dst] = sub
         plan.moves.append(PlannedMove(sub, dst, "subtitle"))
 

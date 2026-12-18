@@ -156,3 +156,11 @@ def test_s02e05_keeps_its_season_and_unmarked_titles_are_not_explicit():
     plain = parse_title("[G] Show - 05 [1080p]")
     assert (plain.season, plain.season_explicit) == (1, False)
     assert parse_title("Show 第二季 - 03").season_explicit is True
+
+
+@pytest.mark.parametrize(
+    "title",
+    ["[Group] Title EP01-12 [1080p]", "Title S01E01-12 1080p WEB-DL", "[G] Title E01-12 1080p", "[G] Title EP01-EP12 [1080p]"],
+)
+def test_episode_range_batches_are_still_collections(title):
+    assert parse_title(title).is_collection is True

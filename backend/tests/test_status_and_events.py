@@ -106,3 +106,17 @@ def test_anime_progress_summarises_episodes(env):
     assert [e["episode"] for e in data["episodes"]] == ["01", "02", "03"]
     none = env.client.get("/api/anime/999/progress").json()
     assert none["subscribed"] is False and none["episodes"] == []
+
+
+def test_event_dedupe_is_per_subscription_not_global(env):
+    import asyncio
+
+    from app.services.events import record_event_for_path
+
+    async def go():
+        for _ in range(3):  # 两个订阅交替失败，各自只记一次
+            await record_event_for_path(env.db, "poll", "连不上", level="error", subscription_id=1)
+            await record_event_for_path(env.db, "poll", "连不上", level="error", subscription_id=2)
+
+    asyncio.run(go())
+    assert len(env.client.get("/api/events").json()["items"]) == 2

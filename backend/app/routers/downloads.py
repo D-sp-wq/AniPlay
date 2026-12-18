@@ -65,29 +65,6 @@ class DownloadListResponse(BaseModel):
     qb_error: str | None = None
 
 
-def _map_qb_state(qb_state: str, progress: float) -> str:
-    lowered = qb_state.lower()
-    if progress >= 1.0 or lowered in ("uploading", "stalledup", "queuedup", "forcedup", "pausedup", "stoppedup"):
-        return "completed"
-    if lowered in ("pauseddl", "stoppeddl"):
-        return "paused"
-    if lowered in ("error", "missingfiles"):
-        return "failed"
-    return "downloading"
-
-
-_STALE_AFTER = timedelta(minutes=3)
-
-
-def _is_stale(created_at: object) -> bool:
-    """任务创建超过几分钟了（数据库里的时间是 UTC）。"""
-    try:
-        created = datetime.strptime(str(created_at), "%Y-%m-%d %H:%M:%S").replace(tzinfo=timezone.utc)
-    except ValueError:
-        return False
-    return datetime.now(timezone.utc) - created > _STALE_AFTER
-
-
 @router.get("", response_model=DownloadListResponse, summary="获取下载任务列表")
 async def list_downloads(
     request: Request,
@@ -126,14 +103,14 @@ async def list_downloads(
     for row in rows:
         info_hash = (row["info_hash"] or "").lower() or None
         live = qb_map.get(info_hash) if info_hash else None
-        status = _map_qb_state(live.state, live.progress) if live else str(row["status"])
+        status = download_service.map_qb_state(live.state, live.progress) if live else str(row["status"])
         error_message = row["error_message"]
         if live is not None and status == "failed" and not error_message:
             error_message = f"qBittorrent 报告出错（状态：{live.state}）。常见原因：下载目录不可写、磁盘已满或文件被移走"
-        if live is None and qb_connected and status == "downloading" and _is_stale(row["created_at"]):
+        if live is None and qb_connected and status == "downloading" and download_service.is_stale(row["created_at"]):
             # qBittorrent 里根本没有这个任务（添加时静默失败），不要永远显示“下载中 0%”
             status = "failed"
-            error_message = error_message or "qBittorrent 里找不到这个任务，可能添加失败了。请删除后重新下载"
+            error_message = error_message or download_service.STALE_MESSAGE
         progress = live.progress if live else float(row["progress"] or 0.0)
         size_bytes = live.size_bytes if live and live.size_bytes > 0 else int(row["size_bytes"] or 0)
         items.append(
@@ -306,10 +283,11 @@ async def delete_download(
         row = await _get_task_or_404(db, task_id)
         async with db.execute("SELECT organize_plan FROM download_tasks WHERE id = ?", (task_id,)) as cur:
             journal = (await cur.fetchone())["organize_plan"]
-        if journal:
+        if journal and not force:
             raise HTTPException(
                 status_code=409,
-                detail="这个任务整理到一半被打断了，文件还没全部归位。请先点“整理”让它完成，再删除",
+                detail="这个任务整理到一半被打断了，文件还没全部归位。请先点“整理”让它完成；"
+                "如果文件已经不在了，可以强制删除这条记录",
             )
         target_hash = row["external_gid"] or row["info_hash"]
         if target_hash:

@@ -163,6 +163,12 @@ async def update_app_settings(
         updates["qb_password"] = ""
     elif payload.qb_password is not None and payload.qb_password != "":
         updates["qb_password"] = payload.qb_password
+    elif (
+        updates.get("qb_url", current.qb_url) != current.qb_url
+        or updates.get("qb_username", current.qb_username) != current.qb_username
+    ):
+        # 换了地址或用户名却没给新密码：不能让旧密码跟着发到新地址去
+        updates["qb_password"] = ""
     if payload.download_dir is not None:
         cleaned = payload.download_dir.strip()
         if cleaned:
@@ -186,6 +192,8 @@ async def update_app_settings(
         updates["jellyfin_api_key"] = ""
     elif payload.jellyfin_api_key is not None and payload.jellyfin_api_key.strip() != "":
         updates["jellyfin_api_key"] = payload.jellyfin_api_key.strip()
+    elif updates.get("jellyfin_url", current.jellyfin_url) != current.jellyfin_url:
+        updates["jellyfin_api_key"] = ""  # 换了 Jellyfin 地址：旧密钥不能发给新地址
 
     for key, value in updates.items():
         await db.execute(

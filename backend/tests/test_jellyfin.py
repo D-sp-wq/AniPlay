@@ -147,10 +147,15 @@ def test_settings_hide_the_jellyfin_key(env):
     assert before["jellyfin_api_key_set"] is False and before["jellyfin_url"] == "http://127.0.0.1:8096"
     after = configure(env)
     assert after["jellyfin_api_key_set"] is True and KEY not in json.dumps(after)
-    # 不带密钥的保存不会清掉它；明确要求才清掉
-    assert env.client.put("/api/settings", json={"jellyfin_url": "http://jf:8096/"}).json()["jellyfin_api_key_set"] is True
+    # 不带密钥的保存不会清掉它（地址没变时）；换了地址又没给新密钥就清掉，旧密钥不能发给新地址
+    assert env.client.put("/api/settings", json={"jellyfin_url": "http://127.0.0.1:8096/"}).json()["jellyfin_api_key_set"] is True
+    moved = env.client.put("/api/settings", json={"jellyfin_url": "http://jf:8096/"}).json()
+    assert moved["jellyfin_api_key_set"] is False and moved["jellyfin_url"] == "http://jf:8096"
+    # 换地址的同时给了新密钥则保留
+    both = env.client.put("/api/settings", json={"jellyfin_url": "http://jf2:8096", "jellyfin_api_key": KEY}).json()
+    assert both["jellyfin_api_key_set"] is True
     cleared = env.client.put("/api/settings", json={"clear_jellyfin_api_key": True}).json()
-    assert cleared["jellyfin_api_key_set"] is False and cleared["jellyfin_url"] == "http://jf:8096"
+    assert cleared["jellyfin_api_key_set"] is False
 
 
 def test_status_without_key(env):
