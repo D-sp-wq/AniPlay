@@ -175,14 +175,15 @@ def test_refuses_when_download_location_overlaps_media_library(tmp_path):
 
 def test_existing_destination_is_never_overwritten(tmp_path):
     media = tmp_path / "Anime"
-    src = touch(tmp_path / "dl" / "[G] Show - 01.mkv", b"new")
+    src = touch(tmp_path / "dl" / "[G] Show - 01.mkv", b"newer-version")
     dst = touch(media / "Show" / "Season 01" / "Show - S01E01.mkv", b"old")
 
-    with pytest.raises(OrganizeError, match="已有同名文件"):
+    # 媒体库里已有不同的同名文件：计划阶段就发现并停下（此时种子还没删），谁都不会被覆盖
+    with pytest.raises(OrganizeError, match="已有同名"):
         execute_plan(build_plan(src, media, "Show", 1))
 
     assert dst.read_bytes() == b"old"
-    assert src.read_bytes() == b"new"
+    assert src.read_bytes() == b"newer-version"
 
 
 def test_move_is_idempotent_when_already_moved(tmp_path):
@@ -259,3 +260,50 @@ def test_template_validation():
         raise AssertionError(f"should reject {bad!r}")
     # 存进库里的坏模板不会让整理失败，退回默认命名
     assert render_name("garbage", "Show", 1, 5) == "Show - S01E05"
+
+
+def test_conflicting_episode_is_skipped_but_the_rest_of_the_batch_still_moves(tmp_path):
+    media = tmp_path / "Anime"
+    folder = tmp_path / "dl" / "Batch"
+    touch(folder / "[G] Show - 01.mkv", b"one")
+    touch(folder / "[G] Show - 02.mkv", b"two")
+    touch(media / "Show" / "Season 01" / "Show - S01E01.mkv", b"a-different-file")
+
+    plan = build_plan(folder, media, "Show", 1)
+    assert [m.dst.name for m in plan.moves] == ["Show - S01E02.mkv"]
+    assert any("S01E01" in note and "同名" in note for note in plan.skipped)
+
+
+def test_identical_existing_file_is_cleaned_up_not_treated_as_a_conflict(tmp_path):
+    """上次复制完了、删原文件前被打断：重试时目标是完整的，补删原文件即可。"""
+    media = tmp_path / "Anime"
+    src = touch(tmp_path / "dl" / "[G] Show - 01.mkv", b"same-bytes")
+    dst = touch(media / "Show" / "Season 01" / "Show - S01E01.mkv", b"same-bytes")
+    assert execute_plan(build_plan(src, media, "Show", 1)) == [dst]
+    assert not src.exists() and dst.read_bytes() == b"same-bytes"
+
+
+def test_plan_roundtrips_through_json_and_replays_after_a_crash(tmp_path):
+    from app.services.organizer import Plan
+
+    media = tmp_path / "Anime"
+    src = touch(tmp_path / "dl" / "[G] Show - 03.mkv", b"x")
+    plan = build_plan(src, media, "Show", 1)
+    restored = Plan.from_json(plan.to_json())
+    assert restored == plan
+    execute_plan(restored)
+    execute_plan(restored)  # 重复执行是安全的
+    assert (media / "Show" / "Season 01" / "Show - S01E03.mkv").exists()
+
+
+def test_only_files_keeps_other_downloads_in_the_same_folder_untouched(tmp_path):
+    """没有顶层文件夹的多文件种子：source 是整个下载目录，只能整理下载器列出的文件。"""
+    dl = tmp_path / "dl"
+    media = tmp_path / "Anime"
+    mine = touch(dl / "[G] Show - 01.mkv", b"mine")
+    other = touch(dl / "[H] Other - 07.mkv", b"others")
+    with pytest.raises(OrganizeError, match="直接放在下载目录"):
+        build_plan(dl, media, "Show", 1, download_dir=dl)
+    plan = build_plan(dl, media, "Show", 1, only_files=[mine], download_dir=dl)
+    execute_plan(plan)
+    assert other.exists() and not mine.exists()

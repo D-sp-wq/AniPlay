@@ -124,13 +124,8 @@ async def push_download(
     if http_client is not None and target.lower().startswith(("http://", "https://")):
         torrent_file = await fetch_torrent_file(http_client, target)
 
-    await build_qb(app_settings).add_torrent(
-        target,
-        save_path=app_settings.download_dir,
-        upload_limit_kbps=app_settings.upload_limit_kbps,
-        torrent_file=torrent_file,
-    )
-
+    # 先记下任务再交给下载器：万一中途崩溃，留下的是“没有种子的记录”（页面会提示失败），
+    # 而不是“没人管的种子”（永远不会被整理）。下载器拒绝或出错时把记录撤掉。
     cursor = await db.execute(
         """
         INSERT INTO download_tasks (
@@ -154,5 +149,16 @@ async def push_download(
     )
     task_id = cursor.lastrowid
     await db.commit()
+    try:
+        await build_qb(app_settings).add_torrent(
+            target,
+            save_path=app_settings.download_dir,
+            upload_limit_kbps=app_settings.upload_limit_kbps,
+            torrent_file=torrent_file,
+        )
+    except BaseException:
+        await db.execute("DELETE FROM download_tasks WHERE id = ?", (task_id,))
+        await db.commit()
+        raise
     assert task_id is not None
     return task_id

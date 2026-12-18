@@ -13,6 +13,7 @@
 """
 
 import errno
+import json
 import os
 import re
 import shutil
@@ -47,6 +48,24 @@ class Plan:
     moves: list[PlannedMove] = field(default_factory=list)
     skipped: list[str] = field(default_factory=list)  # 被忽略的文件及原因（给用户看）
 
+    def to_json(self) -> str:
+        """存进数据库的“整理清单”：删掉种子之前先记下要做什么，中途崩溃后也能接着做完。"""
+        return json.dumps(
+            {
+                "moves": [{"src": str(m.src), "dst": str(m.dst), "kind": m.kind} for m in self.moves],
+                "skipped": self.skipped,
+            },
+            ensure_ascii=False,
+        )
+
+    @classmethod
+    def from_json(cls, text: str) -> "Plan":
+        data = json.loads(text)
+        return cls(
+            moves=[PlannedMove(Path(m["src"]), Path(m["dst"]), m["kind"]) for m in data["moves"]],
+            skipped=list(data.get("skipped", [])),
+        )
+
 
 def sanitize_name(name: str, fallback: str = "未命名") -> str:
     """把番名变成各平台都能用的文件夹/文件名。"""
@@ -71,6 +90,13 @@ def _list_files(source: Path) -> list[Path]:
     if source.is_file():
         return [source]
     return sorted(path for path in source.rglob("*") if path.is_file())
+
+
+def _same_file_size(a: Path, b: Path) -> bool:
+    try:
+        return a.stat().st_size == b.stat().st_size
+    except OSError:
+        return False
 
 
 def _check_not_overlapping(source: Path, media_dir: Path) -> None:
@@ -125,17 +151,28 @@ def build_plan(
     season: int,
     task_episode: str | None = None,
     name_template: str = DEFAULT_NAME_TEMPLATE,
+    only_files: list[Path] | None = None,
+    download_dir: Path | None = None,
 ) -> Plan:
-    """根据下载内容生成整理计划。有任何问题抛 OrganizeError，此时还没有动任何文件。"""
+    """根据下载内容生成整理计划。有任何问题抛 OrganizeError，此时还没有动任何文件。
+
+    only_files：下载器告知的、这个种子确切包含的文件。没有顶层文件夹的多文件种子，
+    source 会是整个下载目录，必须靠它才不会把别的下载一起整理走。
+    """
     if not source.exists():
         raise OrganizeError(f"找不到下载的文件：{source}")
     _check_not_overlapping(source, media_dir)
+    if download_dir is not None and only_files is None:
+        dl = download_dir.resolve()
+        src = source.resolve()
+        if src == dl or src in dl.parents:
+            raise OrganizeError("这个种子的文件直接放在下载目录里，无法确定哪些属于它，已停止，请手动处理")
 
     season = max(1, season)
     title_dir = sanitize_name(show_title)
     season_dir = media_dir / title_dir / f"Season {season:02d}"
 
-    files = _list_files(source)
+    files = [f for f in only_files if f.is_file()] if only_files is not None else _list_files(source)
     videos = [f for f in files if f.suffix.lower() in VIDEO_EXTENSIONS]
     subtitles = [f for f in files if f.suffix.lower() in SUBTITLE_EXTENSIONS]
 
@@ -156,6 +193,9 @@ def build_plan(
 
         file_stem = render_name(name_template, title_dir, season, episode)
         dst = season_dir / f"{file_stem}{video.suffix.lower()}"
+        if dst.exists() and not _same_file_size(video, dst):
+            plan.skipped.append(f"{video.name}：媒体库里已有同名的另一个文件（{dst.name}），已跳过，原文件保留在下载目录")
+            continue
         if dst in used_destinations:
             raise OrganizeError(
                 f"有两个文件都是第 {episode} 集（{used_destinations[dst].name} 和 {video.name}），"
@@ -201,15 +241,25 @@ def _match_subtitle(
 
 
 def move_file(src: Path, dst: Path) -> bool:
-    """移动一个文件。返回 True 表示这次真的移动了，False 表示之前已经移动过。"""
+    """移动一个文件。返回 True 表示这次真的移动了，False 表示之前已经移动过（可以放心重复执行）。"""
     if not src.exists():
         if dst.exists():
             return False  # 上一次整理时已经移过去了
         raise OrganizeError(f"源文件不见了：{src}")
     if dst.exists():
+        if _same_file_size(src, dst):
+            # 上次复制完成、但还没来得及删原文件就被打断了：目标是完整的，补删原文件即可
+            try:
+                src.unlink()
+            except OSError as exc:
+                raise OrganizeError(f"删除已整理的原文件 {src.name} 失败：{exc.strerror or exc}") from exc
+            return False
         raise OrganizeError(f"目标位置已有同名文件，没有覆盖：{dst}")
 
-    dst.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        dst.parent.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        raise OrganizeError(f"无法创建目录 {dst.parent}：{exc.strerror or exc}（媒体库目录是否可写、磁盘是否已满？）") from exc
     try:
         os.replace(src, dst)
         return True
@@ -229,7 +279,10 @@ def move_file(src: Path, dst: Path) -> bool:
     finally:
         if part.exists():
             part.unlink(missing_ok=True)
-    src.unlink()
+    try:
+        src.unlink()
+    except OSError as exc:
+        raise OrganizeError(f"删除已整理的原文件 {src.name} 失败：{exc.strerror or exc}") from exc
     return True
 
 
@@ -242,11 +295,17 @@ def execute_plan(plan: Plan) -> list[Path]:
     return done
 
 
-def remove_empty_dirs(source: Path) -> None:
-    """整理完后清掉空的下载文件夹。只删空目录，里面还有别的文件（如 nfo、封面）就保留。"""
+def remove_empty_dirs(source: Path, protect: Path | None = None) -> None:
+    """整理完后清掉空的下载文件夹。只删空目录，里面还有别的文件（如 nfo、封面）就保留。
+
+    protect：不能动的目录（下载根目录），哪怕它现在是空的也不删。"""
     if not source.is_dir():
         return
+    if protect is not None and source.resolve() == protect.resolve():
+        return
     for current, _dirs, _files in os.walk(source, topdown=False):
+        if protect is not None and Path(current).resolve() == protect.resolve():
+            continue
         try:
             Path(current).rmdir()
         except OSError:

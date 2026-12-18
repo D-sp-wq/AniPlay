@@ -20,6 +20,7 @@ from app.services.jellyfin import JellyfinClient, notify_library_changed
 from app.services.downloaders import DownloaderError, TorrentStatus
 from app.services.organizer import (
     OrganizeError,
+    Plan,
     build_plan,
     execute_plan,
     remove_empty_dirs,
@@ -74,7 +75,7 @@ async def _organize_task_locked(app: Any, task_id: int) -> OrganizeOutcome:
         async with db.execute(
             """
             SELECT t.id, t.raw_title, t.episode, t.info_hash, t.external_gid, t.status,
-                   t.file_path, t.show_title, t.season, t.organize_status,
+                   t.file_path, t.show_title, t.season, t.organize_status, t.organize_plan,
                    s.title AS sub_title, s.season AS sub_season
             FROM download_tasks t
             LEFT JOIN subscriptions s ON s.id = t.subscription_id
@@ -92,6 +93,14 @@ async def _organize_task_locked(app: Any, task_id: int) -> OrganizeOutcome:
         qb = download_service.build_qb(app_settings)
         target_hash = str(row["external_gid"] or row["info_hash"] or "").lower()
 
+        # 上次整理到一半被打断（崩溃/重启）：种子已经删了，但留下了“整理清单”，直接按清单做完
+        journal: Plan | None = None
+        if row["organize_plan"]:
+            try:
+                journal = Plan.from_json(row["organize_plan"])
+            except (ValueError, KeyError, TypeError):
+                journal = None
+
         # 1. 向 qBittorrent 确认下载状态
         live: TorrentStatus | None = None
         qb_error: str | None = None
@@ -105,6 +114,8 @@ async def _organize_task_locked(app: Any, task_id: int) -> OrganizeOutcome:
             if not is_download_finished(live):
                 return OrganizeOutcome("not_ready", "下载还没有完成，完成后会自动整理")
             source_text = _source_of(live) or (row["file_path"] or "")
+        elif journal is not None:
+            source_text = row["file_path"] or ""
         else:
             if qb_error is not None:
                 # 连不上时不能确定种子是否还在做种，不冒险移动文件
@@ -123,54 +134,91 @@ async def _organize_task_locked(app: Any, task_id: int) -> OrganizeOutcome:
             or parsed.title
         )
         season = int(row["season"] or row["sub_season"] or parsed.season or 1)
-        source = Path(source_text)
+        source = Path(source_text) if source_text else Path()
         media_dir = Path(app_settings.media_dir)
+        download_dir = Path(app_settings.download_dir)
 
-        finished = live is not None
-        await db.execute(
-            "UPDATE download_tasks SET file_path = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
-            (str(source), task_id),
-        )
-        await db.commit()
-
-        # 2. 先生成计划：不合格就在这里停下，种子和文件都原封不动
-        try:
-            plan = await asyncio.to_thread(
-                build_plan,
-                source,
-                media_dir,
-                show_title,
-                season,
-                row["episode"],
-                app_settings.rename_template,
+        finished = live is not None or journal is not None
+        if source_text:
+            await db.execute(
+                "UPDATE download_tasks SET file_path = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+                (str(source), task_id),
             )
-        except OrganizeError as exc:
-            return await _fail(db, task_id, str(exc), finished=finished, live=live)
+            await db.commit()
 
-        # 3. 停止做种：删除种子但保留文件
-        if live is not None:
-            try:
-                await qb.delete(live.gid, delete_files=False)
-            except DownloaderError as exc:
-                return await _fail(
-                    db, task_id, f"停止做种失败，文件没有动：{exc}", finished=True, live=live
-                )
-
-        # 4. 改名并移动
         try:
-            done = await asyncio.to_thread(execute_plan, plan)
-        except OrganizeError as exc:
-            return await _fail(db, task_id, str(exc), finished=True, live=live)
+            # 2. 先生成计划：不合格就在这里停下，种子和文件都原封不动
+            if journal is not None:
+                plan = journal
+            else:
+                only_files: list[Path] | None = None
+                if live is not None:
+                    try:
+                        names = await qb.list_files(live.gid)
+                        base = Path(live.save_path) if live.save_path else source.parent
+                        only_files = [base / name for name in names] or None
+                    except DownloaderError:
+                        only_files = None  # 查不到就退回扫描目录（下载目录本身会被拒绝）
+                try:
+                    plan = await asyncio.to_thread(
+                        build_plan,
+                        source,
+                        media_dir,
+                        show_title,
+                        season,
+                        row["episode"],
+                        app_settings.rename_template,
+                        only_files,
+                        download_dir,
+                    )
+                except OrganizeError as exc:
+                    return await _fail(db, task_id, str(exc), finished=finished, live=live)
 
-        await asyncio.to_thread(remove_empty_dirs, source)
+                # 记下整理清单，再停止做种：之后无论哪一步被打断，都能接着做完
+                await db.execute(
+                    "UPDATE download_tasks SET organize_plan = ? WHERE id = ?",
+                    (plan.to_json(), task_id),
+                )
+                await db.commit()
+
+            # 3. 停止做种：删除种子但保留文件
+            if live is not None:
+                try:
+                    await qb.delete(live.gid, delete_files=False)
+                except DownloaderError as exc:
+                    return await _fail(
+                        db, task_id, f"停止做种失败，文件没有动：{exc}", finished=True, live=live
+                    )
+
+            # 4. 改名并移动（可以安全地重复执行）
+            try:
+                done = await asyncio.to_thread(execute_plan, plan)
+            except OrganizeError as exc:
+                return await _fail(db, task_id, str(exc), finished=True, live=live)
+
+            if source_text:
+                await asyncio.to_thread(remove_empty_dirs, source, download_dir)
+        except Exception as exc:  # noqa: BLE001 — 任何意外都要让页面看到原因，而不是卡在“等待整理”
+            logger.exception("整理任务 %d 时出现意外错误", task_id)
+            return await _fail(
+                db, task_id, f"整理时出现意外错误：{exc}（文件没有丢，可以稍后重试）", finished=finished, live=live
+            )
 
         # 5. 记录结果
         organized_dir = str(done[0].parent) if done else str(media_dir)
+        notes = list(plan.skipped)
+        # 通知 Jellyfin 扫描新文件（没设置 Jellyfin 时什么也不做；失败不影响整理结果）
+        jellyfin_error = await notify_library_changed(
+            JellyfinClient(app_settings.jellyfin_url, app_settings.jellyfin_api_key)
+        )
+        if jellyfin_error:
+            notes.append(f"通知 Jellyfin 刷新失败：{jellyfin_error}（可以在设置页点“立即扫描媒体库”）")
         await db.execute(
             """
             UPDATE download_tasks
             SET status = 'organized', progress = 1.0, organize_status = 'done',
                 organize_error = NULL, organized_path = ?, show_title = ?, season = ?,
+                organize_plan = NULL, organize_note = ?,
                 size_bytes = CASE WHEN ? > 0 THEN ? ELSE size_bytes END,
                 updated_at = CURRENT_TIMESTAMP
             WHERE id = ?
@@ -179,6 +227,7 @@ async def _organize_task_locked(app: Any, task_id: int) -> OrganizeOutcome:
                 organized_dir,
                 show_title,
                 season,
+                "\n".join(notes) or None,
                 live.size_bytes if live else 0,
                 live.size_bytes if live else 0,
                 task_id,
@@ -186,10 +235,6 @@ async def _organize_task_locked(app: Any, task_id: int) -> OrganizeOutcome:
         )
         await db.commit()
         logger.info("整理完成：任务 %d → %s", task_id, organized_dir)
-        # 通知 Jellyfin 扫描新文件（没设置 Jellyfin 时什么也不做；失败不影响整理结果）
-        jellyfin_error = await notify_library_changed(
-            JellyfinClient(app_settings.jellyfin_url, app_settings.jellyfin_api_key)
-        )
         message = f"已整理到 {organized_dir}"
         if jellyfin_error:
             message += f"（通知 Jellyfin 刷新失败：{jellyfin_error}）"
@@ -246,7 +291,7 @@ async def auto_organize_job(app: Any) -> None:
                 return
             async with db.execute(
                 """
-                SELECT id, info_hash, external_gid FROM download_tasks
+                SELECT id, info_hash, external_gid, organize_plan FROM download_tasks
                 WHERE organize_status = 'pending' AND downloader = 'qbittorrent'
                 """
             ) as cursor:
@@ -265,7 +310,8 @@ async def auto_organize_job(app: Any) -> None:
 
         for row in pending:
             target_hash = str(row["external_gid"] or row["info_hash"] or "").lower()
-            if target_hash and target_hash in finished_hashes:
+            # 有整理清单说明上次整理到一半被打断了（种子已删），直接接着做完
+            if row["organize_plan"] or (target_hash and target_hash in finished_hashes):
                 outcome = await organize_task(app, int(row["id"]))
                 logger.info("自动整理：任务 %d：%s %s", row["id"], outcome.status, outcome.message)
     except Exception:  # noqa: BLE001 — 后台任务不能因为一次意外而停掉

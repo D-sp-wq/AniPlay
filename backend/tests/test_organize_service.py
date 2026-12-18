@@ -2,6 +2,8 @@ import sqlite3
 from pathlib import Path
 
 import pytest
+
+from app.services.organizer import OrganizeError
 from fastapi.testclient import TestClient
 
 from app.config import Settings
@@ -26,6 +28,12 @@ class FakeQB:
         if self.unreachable:
             raise DownloaderError("无法连接 qBittorrent")
         return list(self.torrents)
+
+    async def list_files(self, gid: str):
+        t = next(t for t in self.torrents if t.gid == gid)
+        content, base = Path(t.content_path), Path(t.save_path)
+        files = [content] if content.is_file() else sorted(x for x in content.rglob("*") if x.is_file())
+        return [str(f.relative_to(base)) for f in files]
 
     async def delete(self, hashes: str, delete_files: bool = False):
         self.events.append(("delete", hashes, delete_files))
@@ -206,15 +214,17 @@ def test_move_failure_keeps_files_and_can_be_retried_without_qbittorrent_task(en
     first = env.client.post(f"/api/downloads/{task_id}/organize").json()
 
     assert first["status"] == "failed"
-    assert "已有同名文件" in first["message"]
+    assert "已有同名" in first["message"]
     assert src.read_bytes() == b"video"  # 原文件保留
     assert blocker.read_bytes() == b"already here"  # 没被覆盖
     saved = row(env, task_id)
-    assert saved["file_path"] == str(src)  # 位置已记录，种子没了也能重试
+    assert saved["file_path"] == str(src)
     assert saved["organize_status"] == "failed"
-    assert env.qb.torrents == []  # 种子已经停止做种并删除
+    # 冲突在计划阶段就发现了：种子还没动（以前要等删了种子才发现）
+    assert [t.gid for t in env.qb.torrents] == [HASH]
+    assert env.events == []
 
-    # 用户清掉冲突的文件后手动重试：qBittorrent 里已经没有这个任务，用记录的位置继续
+    # 用户清掉冲突的文件后手动重试
     blocker.unlink()
     second = env.client.post(f"/api/downloads/{task_id}/organize").json()
 
@@ -336,3 +346,131 @@ async def test_auto_job_survives_qbittorrent_being_down(env):
     await organize_service.auto_organize_job(env.app)  # 不应抛异常
 
     assert row(env, task_id)["organize_status"] == "pending"
+
+
+
+def test_torrent_without_root_folder_only_moves_its_own_files(env):
+    """多文件种子没有顶层文件夹时 content_path 就是下载目录：只能整理下载器列出的文件。"""
+    mine1 = make_download(env, "[G] 某番 - 05.mkv")
+    other = make_download(env, "[H] 别的番 - 07.mkv")
+    t = torrent(env.dl)
+    env.qb.torrents = [t.model_copy(update={"save_path": str(env.dl)})]  # qB 真实情况：content_path == save_path == 下载目录
+
+    async def only_mine(gid):
+        return ["[G] 某番 - 05.mkv"]
+
+    env.qb.list_files = only_mine
+    task_id = add_task(env, show_title="某番", season=1)
+    body = env.client.post(f"/api/downloads/{task_id}/organize").json()
+    assert body["status"] == "done"
+    assert other.exists() and not mine1.exists()
+    assert env.dl.exists()  # 下载根目录不会被清掉
+
+
+def test_crash_after_stopping_seeding_is_finished_from_the_saved_plan(env):
+    """删了种子、文件还没移就被打断：qB 里已经没有任务，但按保存的清单能做完，不会永远卡住。"""
+    src = make_download(env)
+    env.qb.torrents = [torrent(src)]
+    task_id = add_task(env, show_title="某番", season=1)
+
+    from app.services import organize_service
+
+    real = organize_service.execute_plan
+
+    def interrupted(plan):
+        raise OrganizeError("模拟：移动到一半被打断")
+
+    organize_service.execute_plan = interrupted
+    try:
+        env.client.post(f"/api/downloads/{task_id}/organize")
+    finally:
+        organize_service.execute_plan = real
+    # 真正的崩溃不会来得及写“失败”，状态还停在等待整理
+    with sqlite3.connect(env.db) as conn:
+        conn.execute("UPDATE download_tasks SET organize_status = 'pending', organize_error = NULL WHERE id = ?", (task_id,))
+
+    saved = row(env, task_id)
+    assert saved["organize_plan"] is not None and saved["organize_status"] == "pending"
+    assert env.qb.torrents == []  # 种子已经删了
+    assert src.exists()
+
+    # 自动任务发现有清单的任务，接着做完
+    import asyncio
+
+    asyncio.run(organize_service.auto_organize_job(env.app))
+    done = row(env, task_id)
+    assert done["organize_status"] == "done" and done["organize_plan"] is None
+    assert (env.media / "某番" / "Season 01" / "某番 - S01E05.mkv").read_bytes() == b"video"
+    assert not src.exists()
+
+
+def test_unexpected_os_error_is_reported_not_left_pending(env, monkeypatch):
+    src = make_download(env)
+    env.qb.torrents = [torrent(src)]
+    task_id = add_task(env, show_title="某番", season=1)
+
+    from app.services import organize_service
+
+    def boom(plan):
+        raise PermissionError("denied")
+
+    monkeypatch.setattr(organize_service, "execute_plan", boom)
+    body = env.client.post(f"/api/downloads/{task_id}/organize").json()
+    assert body["status"] == "failed" and "意外错误" in body["message"]
+    saved = row(env, task_id)
+    assert saved["organize_status"] == "failed" and "denied" in saved["organize_error"]
+    assert src.exists()
+
+
+def test_skipped_files_and_jellyfin_failure_are_kept_in_the_task_note(env):
+    folder = env.dl / "Batch"
+    folder.mkdir(parents=True)
+    (folder / "[G] 某番 - 05.mkv").write_bytes(b"video")
+    (folder / "nonsense.mkv").write_bytes(b"?")
+    env.qb.torrents = [torrent(folder)]
+    task_id = add_task(env, show_title="某番", season=1)
+    assert env.client.post(f"/api/downloads/{task_id}/organize").json()["status"] == "done"
+    note = row(env, task_id)["organize_note"]
+    assert "nonsense.mkv" in note
+    item = env.client.get("/api/downloads").json()["items"][0]
+    assert "nonsense.mkv" in item["organize_note"]
+
+
+def test_delete_is_refused_when_qbittorrent_is_down_unless_forced(env):
+    """qB 连不上时不能悄悄删掉记录：种子还在 qB 里，会变成没人管的孤儿。"""
+    src = make_download(env)
+    env.qb.torrents = [torrent(src, progress=0.5, state="downloading")]
+    task_id = add_task(env)
+    env.qb.fail_delete = True
+
+    resp = env.client.delete(f"/api/downloads/{task_id}")
+    assert resp.status_code == 502 and "没有删除" in resp.json()["detail"]
+    assert row(env, task_id) is not None  # 记录还在
+
+    assert env.client.delete(f"/api/downloads/{task_id}?force=true").status_code == 200
+    assert row(env, task_id) is None
+
+
+def test_task_with_unfinished_move_cannot_be_deleted(env):
+    src = make_download(env)
+    task_id = add_task(env)
+    with sqlite3.connect(env.db) as conn:
+        conn.execute("UPDATE download_tasks SET organize_plan = '{}' WHERE id = ?", (task_id,))
+    assert env.client.delete(f"/api/downloads/{task_id}").status_code == 409
+    assert src.exists() and row(env, task_id) is not None
+
+
+def test_failed_push_leaves_no_task_behind(env, monkeypatch):
+    """先记任务再交给 qB；qB 拒绝时把记录撤掉，不会留下一条永远 0% 的幽灵任务。"""
+    from app.services.downloaders import TorrentRejected
+
+    async def reject(self, *args, **kwargs):
+        raise TorrentRejected("qBittorrent 拒绝了")
+
+    monkeypatch.setattr(FakeQB, "add_torrent", reject)
+    resp = env.client.post(
+        "/api/downloads",
+        json={"raw_title": "x", "magnet_or_torrent": "magnet:?xt=urn:btih:" + HASH, "info_hash": HASH},
+    )
+    assert resp.status_code == 422
+    assert env.client.get("/api/downloads").json()["items"] == []

@@ -155,6 +155,17 @@ class QBittorrentDownloader(BaseDownloader):
             )
         return torrents
 
+    async def list_files(self, gid: str) -> list[str]:
+        """这个种子确切包含的文件（相对保存目录的路径）。"""
+        async with self._client() as client:
+            await self._login(client)
+            try:
+                resp = await client.get("/api/v2/torrents/files", params={"hash": gid})
+                resp.raise_for_status()
+                return [str(item["name"]) for item in resp.json() if item.get("name")]
+            except (httpx.HTTPError, ValueError, KeyError, TypeError) as exc:
+                raise DownloaderError(f"查询种子文件列表失败：{exc.__class__.__name__}") from exc
+
     async def _post_with_fallback(
         self, primary: str, fallback: str, data: dict[str, str], action_name: str
     ) -> None:

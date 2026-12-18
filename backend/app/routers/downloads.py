@@ -54,6 +54,7 @@ class DownloadTaskItem(BaseModel):
     organize_status: str = "pending"  # pending / done / failed
     organize_error: str | None = None
     organized_path: str | None = None
+    organize_note: str | None = None  # 跳过的文件、Jellyfin 通知失败等补充说明
 
 
 class DownloadListResponse(BaseModel):
@@ -95,7 +96,7 @@ async def list_downloads(request: Request) -> DownloadListResponse:
             SELECT id, subscription_id, bangumi_id, raw_title, episode, magnet_or_torrent,
                    info_hash, downloader, external_gid, status, progress, size_bytes,
                    file_path, error_message, created_at,
-                   show_title, season, organize_status, organize_error, organized_path
+                   show_title, season, organize_status, organize_error, organized_path, organize_note
             FROM download_tasks
             ORDER BY id DESC
             """
@@ -120,6 +121,8 @@ async def list_downloads(request: Request) -> DownloadListResponse:
         live = qb_map.get(info_hash) if info_hash else None
         status = _map_qb_state(live.state, live.progress) if live else str(row["status"])
         error_message = row["error_message"]
+        if live is not None and status == "failed" and not error_message:
+            error_message = f"qBittorrent 报告出错（状态：{live.state}）。常见原因：下载目录不可写、磁盘已满或文件被移走"
         if live is None and qb_connected and status == "downloading" and _is_stale(row["created_at"]):
             # qBittorrent 里根本没有这个任务（添加时静默失败），不要永远显示“下载中 0%”
             status = "failed"
@@ -151,6 +154,7 @@ async def list_downloads(request: Request) -> DownloadListResponse:
                 organize_status=str(row["organize_status"]),
                 organize_error=row["organize_error"],
                 organized_path=row["organized_path"],
+                organize_note=row["organize_note"],
             )
         )
 
@@ -190,7 +194,7 @@ async def create_download(request: Request, body: CreateDownloadRequest) -> Down
             SELECT id, subscription_id, bangumi_id, raw_title, episode, magnet_or_torrent,
                    info_hash, downloader, external_gid, status, progress, size_bytes,
                    file_path, error_message, created_at,
-                   show_title, season, organize_status, organize_error, organized_path
+                   show_title, season, organize_status, organize_error, organized_path, organize_note
             FROM download_tasks WHERE id = ?
             """,
             (task_id,),
@@ -221,6 +225,7 @@ async def create_download(request: Request, body: CreateDownloadRequest) -> Down
         organize_status=str(row["organize_status"]),
         organize_error=row["organize_error"],
         organized_path=row["organized_path"],
+                organize_note=row["organize_note"],
     )
 
 
@@ -283,18 +288,31 @@ async def delete_download(
     request: Request,
     task_id: int = Path(..., ge=1),
     delete_files: bool = Query(False, description="是否同时删除本地已下载文件"),
+    force: bool = Query(False, description="qBittorrent 连不上时，只删除 AniPlay 里的记录"),
 ) -> dict[str, str]:
     db = await connect(request.app.state.settings.db_path)
     try:
         row = await _get_task_or_404(db, task_id)
+        async with db.execute("SELECT organize_plan FROM download_tasks WHERE id = ?", (task_id,)) as cur:
+            journal = (await cur.fetchone())["organize_plan"]
+        if journal:
+            raise HTTPException(
+                status_code=409,
+                detail="这个任务整理到一半被打断了，文件还没全部归位。请先点“整理”让它完成，再删除",
+            )
         target_hash = row["external_gid"] or row["info_hash"]
         if target_hash:
             app_settings = await read_app_settings(db)
             try:
+                # qBittorrent 里没有这个种子时也算成功（只是记录要清掉）
                 await download_service.build_qb(app_settings).delete(str(target_hash), delete_files=delete_files)
-            except DownloaderError:
-                # 即使 qB 中种子已被手动清理，仍允许从 AniPlay 记录中移除
-                pass
+            except DownloaderError as exc:
+                if not force:
+                    # 不能一声不吭地把记录删掉：qBittorrent 里的种子还在，会变成没人管的孤儿
+                    raise HTTPException(
+                        status_code=502,
+                        detail=f"连不上 qBittorrent，没有删除：{exc}。等它恢复后再试；确实要丢掉记录可以强制删除",
+                    ) from exc
         await db.execute("DELETE FROM download_tasks WHERE id = ?", (task_id,))
         await db.commit()
     finally:
