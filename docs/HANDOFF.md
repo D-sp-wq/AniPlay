@@ -7,11 +7,32 @@
 
 ## 1. 一句话现状
 
-后端功能（浏览番剧 → 检索资源 → 一键下载 → 自动订阅 → 自动整理进 Jellyfin 媒体库）已全部做完，并经过两轮独立审查加固，已部署在手机上正常运行。**接下来的主线是打磨前端体验**，第一步（顶栏状态条）已完成，下一步是"活动"页。
+后端功能（浏览番剧 → 检索资源 → 一键下载 → 自动订阅 → 自动整理进 Jellyfin 媒体库）已全部做完，并经过两轮独立审查加固。前端打磨进行中：顶栏状态条、逛番提速（F0）、**选集下载改版（F0b）** 已完成；下一步见第 0 节"最新一轮"末尾。
 
-- 分支：`claude/zealous-elbakyan-6d13dc`（工作区 `.claude/worktrees/zealous-elbakyan-6d13dc`），比 `main` 多 21 个提交，**全部在本地，没有推送过 GitHub**。
-- 后端测试：`298 passed`；前端 `npm run build` 通过。
-- 手机上跑的就是这个分支的最新代码（通过 adb 直接装上去，不是从 GitHub 部署）。
+- 2026-12-18 晚：所有工作已合并进 `main` 并推送 GitHub（用户明确同意）。homedroid 会在几分钟内从 `main` 自动重新部署，**部署后请在手机上确认**（见第 0 节）。
+- 后端测试：`305 passed`；前端 `npm run build` 通过。
+- 用户可见变化记在根目录 [`CHANGELOG.md`](../CHANGELOG.md)（新的在上面）。
+
+## 0. 最新一轮（2026-12-18 晚，工作区 `festive-mendel-c09df3`）
+
+用户因额度快用完，要求暂停并交接。本轮做了什么（详见 `CHANGELOG.md`）：
+
+- **F0 逛番提速**：卡片直接进详情页；海报改用 Bangumi 原图缩放（`services/bangumi.py` 的 `_cover_urls`，缓存键升 `v2`）；详情页不等资源检索；资源检索在接口层缓存 5 分钟（`routers/resources.py`，自动追番不走这层缓存）。
+- **F0b 选集下载**：`frontend/src/components/EpisodePicker.vue` + `frontend/src/utils/episodes.js`（纯函数：按集分组、按偏好打分、人话描述）。偏好存设置表 `pref_subtitle` / `pref_resolution` / `pref_subgroup`。设计预览（用户已确认"先这么写"）：<design-preview>
+- **修复**：检索结果按 info_hash 去重；"1 B" 占位大小当未知；下载接口磁力链接上限 2000 → 10000（动漫花园磁力链接实测 5120 字符）。
+
+**用户刚做的决定（还没实现，下一个接手的先做）**：
+
+1. **资源站只留 Mikan**（用户原话"就留 mikan 吧"，输入时打成了"六"）。理解为：详情页检索和自动追番都只用 Mikan，不再用动漫花园。**动手前用一句话向用户确认这个理解**，然后：`services/sources/__init__.py` 的 `SOURCES` 去掉 dmhy（`dmhy.py` 可先保留不删）；详情页"换个关键词搜索"里的资源站下拉框去掉；`/api/resources/search` 的 `source` 参数相应收窄；改测试；同步 PLAN/AGENTS/README 里"Mikan / DMHY"的说法。
+
+**未处理的遗留（需用户决定）**：
+
+- 本轮浏览器测试时，Mac 上 `127.0.0.1:8081` 其实是 **adb 转发到手机 qBittorrent**，测试点"下载"真的把《学生会也有洞！》第 10 集（桜都字幕组·繁体，约 260 MB）加到了手机 qB：`/media/Downloads/[Sakurato] Seitokai ni mo Ana wa Aru！ [10][AVC-8bit 1080P AAC][CHT].mp4`，分类 `aniplay`，已下完、停止做种。手机上的 AniPlay 数据库里**没有**这个任务，所以不会自动整理它。问过用户"留着还是删掉"，**用户还没回答**，不要自行删除。
+- 以后在 Mac 上本地测试：先在测试实例的设置里把 qB 地址改成一个不存在的端口，再点下载。
+
+**部署后要在手机上确认**：详情页选集格子正常显示；海报清晰；切换偏好后刷新页面仍保留；点一集能真正开始下载并在下载页出现。
+
+**下一步（按顺序）**：只留 Mikan（上面第 1 条）→ F2 活动页 → F3 剩余部分（详情页显示订阅的上次检查时间和结果）→ F4…（见 `docs/TODO.md` F 组）。格子显示每集播出日期（需 Bangumi 分集接口）和偏好里加"简繁都行"是小的后续项。电脑模式（TODO G 组）用户说暂缓。
 
 ## 2. 用户（项目主人）与协作规则
 
