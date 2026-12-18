@@ -34,7 +34,7 @@
 | Build command | 留空 | |
 | Start command | `cd backend && exec python -m app.main` | 代码在 `backend/` 子目录里；`exec` 让 homedroid 能正常停止和重启它 |
 | Environment variables | 见下方 | 每行一个 `名字=值` |
-| Redeploy when the branch changes | 建议**勾选** | 每 5 分钟检查一次 GitHub，`main` 有新提交就自动更新 |
+| Redeploy when the branch changes | 建议**勾选** | 每 5 分钟检查一次 GitHub（实测间隔并不固定，有时要等十几分钟），`main` 有新提交就自动更新 |
 
 **环境变量**（Environment variables 一栏，原样复制）：
 

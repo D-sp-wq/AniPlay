@@ -17,7 +17,7 @@
 
 - 说中文，回复也用中文。编程入门，**要清晰、简单、可理解**；讨厌手动步骤（口令、密钥、多步向导），要"一键/开箱即用"，并且"永远不要出 bug"。能自己操作的（adb、浏览器、命令行）就自己做，不要让用户做。
 - 提交信息用 Conventional Commits，结尾加 `Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>`。
-- **不要未经同意推送到 GitHub**：homedroid 每 5 分钟从 `main` 重新部署，推送会立刻改变手机上运行的代码。本地 `origin/main` 引用显示没有分叉，但那可能是没 `git fetch`；推送前先 fetch 并确认合并结果。
+- **不要未经同意推送到 GitHub**：homedroid 会自动从 `main` 拉取并重新部署，并且**覆盖整个代码目录**（所以 `backend/.env` 会被删，手机上的配置要放数据目录里的 `.env`）。拉取时间不固定（设置是每 5 分钟检查，实测一次推送 3 分钟内就拉了，另一次 18 分钟后还没拉）。本地 `origin/main` 引用可能过期，推送前先 `git fetch`。
 - **不要替用户填写密码、API 密钥、令牌**（Jellyfin 的 API 密钥是用户自己粘贴进设置页的）。
 - **不要点 macOS 的权限弹窗**（例如截屏授权）；**不要再截 Mac 屏幕**，需要看界面用内置浏览器（`mcp__Claude_Browser__*`）看手机上的网页。
 - 删除、重装、改口令这类动作先问。用户已同意过的：移除 Jellyfin 的 Downloads 库、重装 Mac 桌面端、手机改成不设口令。
@@ -179,7 +179,7 @@ APScheduler 定时 ──┘      ▼  │
 - `docs/PLAN.md` 里"Jellyfin 联动"和"设置页"两项仍是未勾状态，实际已完成（C4/C5），需要勾上并补一句说明；`docs/TODO.md` 顶部基线数字（"76 项"）已过期，应改为 298。
 - **D1** 补完手机冒烟测试剩余项（Tailscale 远程访问、整理后 Jellyfin 识别）并写进 `docs/deploy-homedroid.md`。
 - **D2** `THIRD_PARTY_NOTICES.md` 与 AutoBangumi 借鉴核对（有借用就列来源与许可证，没借用就在 PLAN 里写明）。
-- **推送 GitHub**：已于 2026-12-18 完成一次合并推送；以后仍需用户同意；先 `git fetch` 确认 `origin/main` 是否有别的工作区推来的提交，合并后再推；推送后 homedroid 会在 5 分钟内自动重新部署；2026-12-18 已推送合并（`e3c0d87`）并验证过一次。每次推送后都要确认 `/api/health` 能从局域网访问、前端页面还在（前端 `dist` 不在 git 里，放在数据目录的 `frontend/`，重新部署不受影响）。
+- **推送 GitHub**：已于 2026-12-18 完成一次合并推送；以后仍需用户同意；先 `git fetch` 确认 `origin/main` 是否有别的工作区推来的提交，合并后再推；推送后 homedroid 会自动重新部署，但时间不固定；2026-12-18 已推送合并（`e3c0d87`）并验证过一次。每次推送后都要确认 `/api/health` 能从局域网访问、前端页面还在（前端 `dist` 不在 git 里，放在数据目录的 `frontend/`，重新部署不受影响）。
 - 推送后若新建 PR，按 `ccd_pr` 流程绑定。
 
 ### 6.5 刻意推后（影响小，有需要再做）
