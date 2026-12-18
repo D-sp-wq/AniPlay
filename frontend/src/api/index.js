@@ -1,24 +1,78 @@
 // 后端接口列表。每个函数对应一个后端接口，返回后端给的 JSON 数据。
-// 接口的详细字段可以在后端启动后打开 http://127.0.0.1:8000/docs 查看。
-import { apiGet } from './client'
+import { apiDelete, apiGet, apiPatch, apiPost, apiPut } from './client'
 
 // 服务状态：{ status, version, schema_version }
 export function getHealth(options = {}) {
   return apiGet('/api/health', {}, options)
 }
 
-// 本季新番每周放送表：{ days: [{ weekday, name, items: [...] }], fetched_at, stale }
-// refresh 为 true 时忽略缓存，让后端立即从 Bangumi 重新获取
+// 本季新番每周放送表
 export function getCalendar({ refresh = false } = {}) {
   return apiGet('/api/calendar', refresh ? { refresh: 'true' } : {})
 }
 
-// 按关键词搜索番剧：{ items: [...], total, limit, offset }
+// 按关键词搜索番剧
 export function searchAnime(q, { limit = 20, offset = 0 } = {}) {
   return apiGet('/api/anime/search', { q, limit, offset })
 }
 
-// 获取单部番剧详情：{ id, title, name, name_cn, summary, ..., tags, fetched_at, stale }
+// 获取单部番剧详情
 export function getAnimeDetail(id, { refresh = false } = {}) {
   return apiGet(`/api/anime/${id}`, refresh ? { refresh: 'true' } : {})
+}
+
+// 检索 Mikan / DMHY 资源
+export function searchResources(q, { source = 'all', limit = 40 } = {}) {
+  return apiGet('/api/resources/search', { q, source, limit })
+}
+
+// 下载管理
+export function getDownloads() {
+  return apiGet('/api/downloads')
+}
+
+export function createDownload(payload) {
+  return apiPost('/api/downloads', payload)
+}
+
+export function pauseDownload(taskId) {
+  return apiPost(`/api/downloads/${taskId}/pause`)
+}
+
+export function resumeDownload(taskId) {
+  return apiPost(`/api/downloads/${taskId}/resume`)
+}
+
+export function deleteDownload(taskId, { deleteFiles = false } = {}) {
+  return apiDelete(`/api/downloads/${taskId}`, { delete_files: deleteFiles ? 'true' : 'false' })
+}
+
+// 追番订阅
+export function getSubscriptions() {
+  return apiGet('/api/subscriptions')
+}
+
+export function createSubscription(payload) {
+  return apiPost('/api/subscriptions', payload)
+}
+
+export function updateSubscription(subId, payload) {
+  return apiPatch(`/api/subscriptions/${subId}`, payload)
+}
+
+export function deleteSubscription(subId) {
+  return apiDelete(`/api/subscriptions/${subId}`)
+}
+
+// 系统配置（qBittorrent 与目录设置）
+export function getAppSettings() {
+  return apiGet('/api/settings')
+}
+
+export function updateAppSettings(payload) {
+  return apiPut('/api/settings', payload)
+}
+
+export function testQbConnection(payload = {}) {
+  return apiPost('/api/settings/test-qb', payload)
 }

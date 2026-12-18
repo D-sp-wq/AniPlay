@@ -1,0 +1,130 @@
+"""系统配置读写服务（存放在 SQLite settings 表）。
+
+密码等敏感字段不会在对外返回模型中明文暴露，只返回是否已设置（qb_password_set）。
+"""
+
+import aiosqlite
+from pydantic import BaseModel, Field
+
+DEFAULTS: dict[str, str] = {
+    "qb_url": "http://127.0.0.1:8081",
+    "qb_username": "admin",
+    "qb_password": "",
+    "download_dir": "/media/Downloads",
+    "media_dir": "/media/Anime",
+    "upload_limit_kbps": "0",
+}
+
+
+class AppSettingsInternal(BaseModel):
+    qb_url: str = "http://127.0.0.1:8081"
+    qb_username: str = "admin"
+    qb_password: str = ""
+    download_dir: str = "/media/Downloads"
+    media_dir: str = "/media/Anime"
+    upload_limit_kbps: int = 0
+
+
+class AppSettingsPublic(BaseModel):
+    qb_url: str
+    qb_username: str
+    qb_password_set: bool
+    download_dir: str
+    media_dir: str
+    upload_limit_kbps: int
+
+
+class AppSettingsUpdate(BaseModel):
+    qb_url: str | None = None
+    qb_username: str | None = None
+    qb_password: str | None = None
+    clear_qb_password: bool = False
+    download_dir: str | None = None
+    media_dir: str | None = None
+    upload_limit_kbps: int | None = Field(default=None, ge=0, le=1_000_000)
+
+
+async def read_app_settings(db: aiosqlite.Connection) -> AppSettingsInternal:
+    """读取完整系统配置（含密码，仅限后端内部调用下载器使用）。"""
+    values = dict(DEFAULTS)
+    async with db.execute("SELECT key, value FROM settings") as cursor:
+        rows = await cursor.fetchall()
+    for row in rows:
+        key = str(row["key"])
+        if key in values:
+            values[key] = str(row["value"])
+
+    try:
+        upload_limit = max(0, int(values["upload_limit_kbps"] or 0))
+    except ValueError:
+        upload_limit = 0
+
+    return AppSettingsInternal(
+        qb_url=values["qb_url"].strip().rstrip("/") or DEFAULTS["qb_url"],
+        qb_username=values["qb_username"].strip() or DEFAULTS["qb_username"],
+        qb_password=values["qb_password"],
+        download_dir=values["download_dir"].strip() or DEFAULTS["download_dir"],
+        media_dir=values["media_dir"].strip() or DEFAULTS["media_dir"],
+        upload_limit_kbps=upload_limit,
+    )
+
+
+def to_public_settings(internal: AppSettingsInternal) -> AppSettingsPublic:
+    return AppSettingsPublic(
+        qb_url=internal.qb_url,
+        qb_username=internal.qb_username,
+        qb_password_set=bool(internal.qb_password),
+        download_dir=internal.download_dir,
+        media_dir=internal.media_dir,
+        upload_limit_kbps=internal.upload_limit_kbps,
+    )
+
+
+async def update_app_settings(
+    db: aiosqlite.Connection, payload: AppSettingsUpdate
+) -> AppSettingsPublic:
+    """更新系统配置并持久化到 SQLite settings 表。"""
+    current = await read_app_settings(db)
+    updates: dict[str, str] = {}
+
+    if payload.qb_url is not None:
+        cleaned = payload.qb_url.strip().rstrip("/")
+        if cleaned:
+            updates["qb_url"] = cleaned
+    if payload.qb_username is not None:
+        cleaned = payload.qb_username.strip()
+        if cleaned:
+            updates["qb_username"] = cleaned
+    if payload.clear_qb_password:
+        updates["qb_password"] = ""
+    elif payload.qb_password is not None and payload.qb_password != "":
+        updates["qb_password"] = payload.qb_password
+    if payload.download_dir is not None:
+        cleaned = payload.download_dir.strip()
+        if cleaned:
+            updates["download_dir"] = cleaned
+    if payload.media_dir is not None:
+        cleaned = payload.media_dir.strip()
+        if cleaned:
+            updates["media_dir"] = cleaned
+    if payload.upload_limit_kbps is not None:
+        updates["upload_limit_kbps"] = str(payload.upload_limit_kbps)
+
+    for key, value in updates.items():
+        await db.execute(
+            """
+            INSERT INTO settings (key, value, updated_at)
+            VALUES (?, ?, CURRENT_TIMESTAMP)
+            ON CONFLICT(key) DO UPDATE SET
+                value = excluded.value,
+                updated_at = CURRENT_TIMESTAMP
+            """,
+            (key, value),
+        )
+    if updates:
+        await db.commit()
+
+    refreshed = await read_app_settings(db)
+    if not updates:
+        return to_public_settings(current)
+    return to_public_settings(refreshed)

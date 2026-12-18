@@ -1,0 +1,154 @@
+"""Phase 2 路由与数据库迁移测试（设置、追番订阅、下载任务去重与控制）。"""
+
+from fastapi.testclient import TestClient
+
+import app.main as main_module
+from app.config import Settings
+from app.services.downloaders import QBittorrentDownloader, TorrentStatus
+
+
+def test_settings_password_is_masked_and_preserved(tmp_path):
+    app = main_module.create_app(Settings(data_dir=tmp_path))
+    with TestClient(app) as client:
+        r0 = client.get("/api/settings")
+        assert r0.status_code == 200
+        assert r0.json()["qb_password_set"] is False
+        assert "qb_password" not in r0.json()
+
+        r1 = client.put(
+            "/api/settings",
+            json={
+                "qb_url": "http://127.0.0.1:8081/",
+                "qb_username": "admin",
+                "qb_password": "my-secret-password",
+                "upload_limit_kbps": 128,
+            },
+        )
+        assert r1.status_code == 200
+        body = r1.json()
+        assert body["qb_url"] == "http://127.0.0.1:8081"
+        assert body["qb_password_set"] is True
+        assert "qb_password" not in body
+        assert body["upload_limit_kbps"] == 128
+
+
+def test_subscriptions_crud(tmp_path):
+    app = main_module.create_app(Settings(data_dir=tmp_path))
+    with TestClient(app) as client:
+        r_create = client.post(
+            "/api/subscriptions",
+            json={
+                "bangumi_id": 400602,
+                "title": "葬送的芙莉莲",
+                "subgroup_filter": "ANi",
+                "resolution_filter": "1080p",
+            },
+        )
+        assert r_create.status_code == 201
+        sub = r_create.json()
+        assert sub["bangumi_id"] == 400602
+        assert sub["enabled"] is True
+
+        # 重复订阅返回 409
+        r_dup = client.post(
+            "/api/subscriptions",
+            json={"bangumi_id": 400602, "title": "葬送的芙莉莲"},
+        )
+        assert r_dup.status_code == 409
+
+        # 更新开关与规则
+        r_patch = client.patch(
+            f"/api/subscriptions/{sub['id']}",
+            json={"enabled": False, "subgroup_filter": "LoliHouse"},
+        )
+        assert r_patch.status_code == 200
+        assert r_patch.json()["enabled"] is False
+        assert r_patch.json()["subgroup_filter"] == "LoliHouse"
+
+        # 列表包含该订阅
+        r_list = client.get("/api/subscriptions")
+        assert len(r_list.json()) == 1
+
+        # 删除订阅
+        r_del = client.delete(f"/api/subscriptions/{sub['id']}")
+        assert r_del.status_code == 200
+        assert client.get("/api/subscriptions").json() == []
+
+
+def test_downloads_dedup_and_live_merge(tmp_path, monkeypatch):
+    added_urls: list[str] = []
+    fake_hash = "abcdef1234567890abcdef1234567890abcdef12"
+
+    async def fake_add(self, magnet_or_torrent, save_path="", upload_limit_kbps=0):
+        added_urls.append(magnet_or_torrent)
+
+    async def fake_list(self, category="aniplay"):
+        return [
+            TorrentStatus(
+                gid=fake_hash,
+                name="葬送的芙莉莲 - 28",
+                state="downloading",
+                progress=0.45,
+                size_bytes=500_000_000,
+                dlspeed=2_500_000,
+                upspeed=0,
+                save_path="/media/Downloads",
+                category="aniplay",
+            )
+        ]
+
+    async def fake_pause(self, hashes):
+        return None
+
+    async def fake_resume(self, hashes):
+        return None
+
+    async def fake_delete(self, hashes, delete_files=False):
+        return None
+
+    monkeypatch.setattr(QBittorrentDownloader, "add_torrent", fake_add)
+    monkeypatch.setattr(QBittorrentDownloader, "list_torrents", fake_list)
+    monkeypatch.setattr(QBittorrentDownloader, "pause", fake_pause)
+    monkeypatch.setattr(QBittorrentDownloader, "resume", fake_resume)
+    monkeypatch.setattr(QBittorrentDownloader, "delete", fake_delete)
+
+    app = main_module.create_app(Settings(data_dir=tmp_path))
+    with TestClient(app) as client:
+        magnet = f"magnet:?xt=urn:btih:{fake_hash}&dn=test"
+        r1 = client.post(
+            "/api/downloads",
+            json={
+                "raw_title": "[ANi] 葬送的芙莉莲 - 28 [1080p]",
+                "magnet_or_torrent": magnet,
+                "bangumi_id": 400602,
+                "episode": "28",
+            },
+        )
+        assert r1.status_code == 201
+        task = r1.json()
+        assert task["info_hash"] == fake_hash
+        assert len(added_urls) == 1
+
+        # 相同 info_hash 再次推送应被去重（409）
+        r_dup = client.post(
+            "/api/downloads",
+            json={
+                "raw_title": "[ANi] 葬送的芙莉莲 - 28 [1080p]",
+                "magnet_or_torrent": magnet,
+            },
+        )
+        assert r_dup.status_code == 409
+
+        # 列表接口合并了 qBittorrent 实时进度与速度
+        r_list = client.get("/api/downloads")
+        assert r_list.status_code == 200
+        list_body = r_list.json()
+        assert list_body["qb_connected"] is True
+        assert list_body["items"][0]["progress"] == 0.45
+        assert list_body["items"][0]["dlspeed"] == 2_500_000
+
+        # 暂停、恢复、删除
+        assert client.post(f"/api/downloads/{task['id']}/pause").status_code == 200
+        assert client.post(f"/api/downloads/{task['id']}/resume").status_code == 200
+        assert client.delete(f"/api/downloads/{task['id']}").status_code == 200
+        assert client.get("/api/downloads").json()["items"] == []

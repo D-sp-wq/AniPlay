@@ -1,8 +1,11 @@
-// 前端入口：创建 Vue 应用，挂上路由和全局样式
+// 前端入口：初始化主题、路由与根组件
 import { createApp } from 'vue'
 
 import App from './App.vue'
 import router from './router'
 import './style.css'
+import { initTheme } from './utils/theme'
+
+initTheme()
 
 createApp(App).use(router).mount('#app')

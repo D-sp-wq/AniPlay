@@ -1,7 +1,7 @@
 // 所有后端请求都通过这里发出：统一处理服务器地址、超时和错误信息。
 // 页面里不要直接写 fetch，而是调用 src/api/index.js 里的函数。
 
-const TIMEOUT_MS = 30_000 // 后端去 Bangumi 拿数据最多等 15 秒，这里留足余量
+const TIMEOUT_MS = 30_000 // 后端去 Bangumi/资源站拿数据最多等 15 秒，这里留足余量
 const SERVER_URL_KEY = 'aniplay:serverUrl'
 
 export function isDesktopApp() {
@@ -51,17 +51,25 @@ export class ApiError extends Error {
   }
 }
 
-export async function apiGet(path, params = {}, options = {}) {
+export async function apiRequest(method, path, { params = {}, body, baseUrl } = {}) {
   const query = new URLSearchParams(params).toString()
-  const resolvedPath = resolveApiUrl(path, options.baseUrl)
+  const resolvedPath = resolveApiUrl(path, baseUrl)
   const url = query ? `${resolvedPath}?${query}` : resolvedPath
+
+  const headers = { Accept: 'application/json' }
+  const init = {
+    method,
+    headers,
+    signal: AbortSignal.timeout(TIMEOUT_MS),
+  }
+  if (body !== undefined) {
+    headers['Content-Type'] = 'application/json'
+    init.body = JSON.stringify(body)
+  }
 
   let response
   try {
-    response = await fetch(url, {
-      headers: { Accept: 'application/json' },
-      signal: AbortSignal.timeout(TIMEOUT_MS),
-    })
+    response = await fetch(url, init)
   } catch (error) {
     if (error.name === 'TimeoutError') {
       throw new ApiError('请求超时，请稍后再试')
@@ -72,11 +80,32 @@ export async function apiGet(path, params = {}, options = {}) {
   if (!response.ok) {
     throw new ApiError(await readErrorMessage(response), response.status)
   }
+  if (response.status === 204) return null
   try {
     return await response.json()
   } catch {
     throw new ApiError('后端返回的数据格式不正确', response.status)
   }
+}
+
+export function apiGet(path, params = {}, options = {}) {
+  return apiRequest('GET', path, { params, baseUrl: options.baseUrl })
+}
+
+export function apiPost(path, body, options = {}) {
+  return apiRequest('POST', path, { params: options.params, body, baseUrl: options.baseUrl })
+}
+
+export function apiPatch(path, body, options = {}) {
+  return apiRequest('PATCH', path, { params: options.params, body, baseUrl: options.baseUrl })
+}
+
+export function apiPut(path, body, options = {}) {
+  return apiRequest('PUT', path, { params: options.params, body, baseUrl: options.baseUrl })
+}
+
+export function apiDelete(path, params = {}, options = {}) {
+  return apiRequest('DELETE', path, { params, baseUrl: options.baseUrl })
 }
 
 // FastAPI 的错误格式是 {"detail": "..."}；读不到时根据情况给一个通用说明
@@ -89,7 +118,6 @@ async function readErrorMessage(response) {
     // 不是 JSON，继续往下
   }
   if (response.status >= 500 && !text) {
-    // 开发时后端没启动，Vite 转发失败会返回内容为空的 5xx
     return `连不上 AniPlay 后端（${response.status}），请确认后端已经启动`
   }
   if (response.status >= 500) return `后端出错了（${response.status}），请查看后端日志`

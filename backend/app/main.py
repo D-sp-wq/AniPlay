@@ -20,7 +20,7 @@ from app import __version__
 from app.config import Settings, get_settings
 from app.database import init_db
 from app.http_client import create_http_client
-from app.routers import anime, calendar, health
+from app.routers import anime, calendar, downloads, health, resources, settings as settings_router, subscriptions
 from app.services.bangumi import RefreshGuard
 
 logger = logging.getLogger("aniplay")
@@ -53,6 +53,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(health.router)
     app.include_router(calendar.router)
     app.include_router(anime.router)
+    app.include_router(resources.router)
+    app.include_router(downloads.router)
+    app.include_router(subscriptions.router)
+    app.include_router(settings_router.router)
     _mount_frontend(app, settings)
     return app
 
