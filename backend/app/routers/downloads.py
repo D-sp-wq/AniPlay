@@ -5,6 +5,8 @@ from datetime import datetime, timedelta, timezone
 from fastapi import APIRouter, HTTPException, Path, Query, Request
 from pydantic import BaseModel, Field
 
+from app.services.events import record_event
+from app.timeutil import iso_utc
 from app.database import connect
 from app.services import download_service
 from app.services.download_service import (
@@ -87,7 +89,10 @@ def _is_stale(created_at: object) -> bool:
 
 
 @router.get("", response_model=DownloadListResponse, summary="获取下载任务列表")
-async def list_downloads(request: Request) -> DownloadListResponse:
+async def list_downloads(
+    request: Request,
+    limit: int = Query(300, ge=1, le=1000, description="最多返回多少条（新的在前）"),
+) -> DownloadListResponse:
     db = await connect(request.app.state.settings.db_path)
     try:
         app_settings = await read_app_settings(db)
@@ -99,7 +104,9 @@ async def list_downloads(request: Request) -> DownloadListResponse:
                    show_title, season, organize_status, organize_error, organized_path, organize_note
             FROM download_tasks
             ORDER BY id DESC
-            """
+            LIMIT ?
+            """,
+            (limit,),
         ) as cursor:
             rows = await cursor.fetchall()
     finally:
@@ -148,7 +155,7 @@ async def list_downloads(request: Request) -> DownloadListResponse:
                 qb_state=live.state if live else None,
                 file_path=live.save_path if live and live.save_path else row["file_path"],
                 error_message=error_message,
-                created_at=str(row["created_at"]),
+                created_at=iso_utc(row["created_at"]) or "",
                 show_title=row["show_title"],
                 season=row["season"],
                 organize_status=str(row["organize_status"]),
@@ -200,6 +207,10 @@ async def create_download(request: Request, body: CreateDownloadRequest) -> Down
             (task_id,),
         ) as cur:
             row = await cur.fetchone()
+        await record_event(
+            db, "download", f"已开始下载：{(body.show_title or body.raw_title)[:80]}",
+            task_id=task_id, bangumi_id=body.bangumi_id, subscription_id=body.subscription_id,
+        )
     finally:
         await db.close()
 
@@ -219,7 +230,7 @@ async def create_download(request: Request, body: CreateDownloadRequest) -> Down
         size_bytes=int(row["size_bytes"] or 0),
         file_path=row["file_path"],
         error_message=row["error_message"],
-        created_at=str(row["created_at"]),
+        created_at=iso_utc(row["created_at"]) or "",
         show_title=row["show_title"],
         season=row["season"],
         organize_status=str(row["organize_status"]),

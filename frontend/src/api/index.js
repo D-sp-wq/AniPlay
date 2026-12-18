@@ -96,12 +96,13 @@ export function deleteSubscription(subId) {
 
 // 立即检查某个订阅有没有新集（符合规则的会自动推送下载）。返回 { status, message, downloaded, found, matched }
 export function checkSubscription(subId) {
-  return apiPost(`/api/subscriptions/${subId}/check`)
+  // 检查要去资源站检索，慢的时候可能超过 30 秒，这里多等一会儿
+  return apiPost(`/api/subscriptions/${subId}/check`, undefined, { timeoutMs: 120_000 })
 }
 
 // 立即检查所有开启中的订阅。返回 { checked, downloaded, errors }
 export function checkAllSubscriptions() {
-  return apiPost('/api/subscriptions/check-all')
+  return apiPost('/api/subscriptions/check-all', undefined, { timeoutMs: 300_000 })
 }
 
 // 系统配置（qBittorrent 与目录设置）
@@ -132,4 +133,22 @@ export function removeJellyfinLibrary(name) {
 
 export function refreshJellyfin() {
   return apiPost('/api/jellyfin/refresh')
+}
+
+// 整体状态：下载器/Jellyfin 是否在线、后台任务最近运行、磁盘剩余、待处理事项数量
+export function getStatus() {
+  return apiGet('/api/status')
+}
+
+// 最近的活动记录（新的在前）。level 可选 info / warn / error；beforeId 用来翻页
+export function getEvents({ limit = 50, level, beforeId } = {}) {
+  const params = { limit }
+  if (level) params.level = level
+  if (beforeId) params.before_id = beforeId
+  return apiGet('/api/events', params)
+}
+
+// 这部番我追到哪了：{ subscribed, subscription_id, enabled, episodes: [...], downloaded, needs_attention }
+export function getAnimeProgress(bangumiId) {
+  return apiGet(`/api/anime/${bangumiId}/progress`)
 }

@@ -6,16 +6,18 @@
 """
 
 import asyncio
-from urllib.parse import urlsplit
 import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import uvicorn
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from fastapi import FastAPI, HTTPException, Request
+from fastapi.encoders import jsonable_encoder
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
@@ -29,6 +31,7 @@ from app.routers import (
     auth as auth_router,
     calendar,
     downloads,
+    events as events_router,
     health,
     jellyfin as jellyfin_router,
     resources,
@@ -40,6 +43,7 @@ from app.services.auth import AuthManager
 from app.services.bangumi import RefreshGuard
 from app.services.organize_service import auto_organize_job
 from app.services.subscription_service import poll_job
+from app.timeutil import now_iso
 
 logger = logging.getLogger("aniplay")
 
@@ -53,6 +57,18 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     """创建 FastAPI 应用。测试时可传入自定义配置。"""
     settings = settings or get_settings()
 
+    async def tracked_organize(app: FastAPI) -> None:
+        try:
+            await auto_organize_job(app)
+        finally:
+            app.state.job_runs["organize"] = now_iso()
+
+    async def tracked_poll(app: FastAPI) -> None:
+        try:
+            await poll_job(app)
+        finally:
+            app.state.job_runs["poll"] = now_iso()
+
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         version = await init_db(settings.db_path)
@@ -63,7 +79,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if settings.scheduler_enabled:
             scheduler = AsyncIOScheduler()
             scheduler.add_job(
-                auto_organize_job,
+                tracked_organize,
                 "interval",
                 seconds=settings.organize_interval_seconds,
                 kwargs={"app": app},
@@ -73,7 +89,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 misfire_grace_time=None,  # 手机休眠/卡顿后醒来，错过的任务仍然补跑一次
             )
             scheduler.add_job(
-                poll_job,
+                tracked_poll,
                 "interval",
                 minutes=settings.poll_interval_minutes,
                 kwargs={"app": app},
@@ -135,7 +151,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     }
 
     @app.middleware("http")
-    async def block_cross_site_writes(request: Request, call_next):
+    async def request_guard(request: Request, call_next):
         origin = request.headers.get("origin")
         if (
             origin
@@ -147,7 +163,31 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 status_code=403,
                 content={"detail": "不允许来自其他网站的请求", "code": "bad_origin"},
             )
-        return await call_next(request)
+        try:
+            return await call_next(request)
+        except Exception:  # noqa: BLE001
+            # 兜底：任何没想到的错误都回一个统一的 JSON（并且带跨域头），界面才能显示原因而不是“连不上后端”
+            logger.exception("处理请求出错：%s %s", request.method, request.url.path)
+            return JSONResponse(
+                status_code=500,
+                content={"detail": "后端出错了，已记录到日志，请稍后再试", "code": "internal_error"},
+            )
+
+    @app.exception_handler(RequestValidationError)
+    async def validation_error(_request: Request, exc: RequestValidationError):
+        problems = []
+        for err in exc.errors():
+            field = ".".join(str(part) for part in err.get("loc", ()) if part not in ("body", "query", "path"))
+            msg = str(err.get("msg", "")).removeprefix("Value error, ")
+            problems.append(f"{field}：{msg}" if field else msg)
+        return JSONResponse(
+            status_code=422,
+            content={
+                "detail": "填写的内容有问题：" + "；".join(problems[:3]),
+                "code": "validation_error",
+                "errors": jsonable_encoder(exc.errors(), custom_encoder={Exception: str}),
+            },
+        )
 
     app.add_middleware(
         CORSMiddleware,
@@ -161,6 +201,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     # 同一时间只允许一个订阅检查在运行（定时任务和手动点击不会重复推送）
     app.state.poll_lock = asyncio.Lock()
     app.state.scheduler = None
+    app.state.job_runs = {}  # 后台任务最近一次运行时间，给状态页看
     # 防止重复请求 Bangumi：同时只刷新一次，失败后短时间内不反复重试
     app.state.calendar_guard = RefreshGuard()
     app.include_router(health.router)
@@ -172,6 +213,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(subscriptions.router)
     app.include_router(settings_router.router)
     app.include_router(jellyfin_router.router)
+    app.include_router(events_router.router)
     _mount_frontend(app, settings)
     return app
 

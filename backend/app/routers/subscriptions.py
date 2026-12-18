@@ -6,6 +6,7 @@ from typing import Literal
 from fastapi import APIRouter, HTTPException, Path, Request
 from pydantic import BaseModel, Field
 
+from app.timeutil import iso_utc
 from app.database import connect
 from app.services.subscription_service import (
     SubscriptionNotFound,
@@ -89,10 +90,10 @@ def _row_to_item(row) -> SubscriptionItem:
         max_episode=int(row["max_episode"]),
         enabled=bool(row["enabled"]),
         search_keyword=str(row["search_keyword"]),
-        last_checked_at=row["last_checked_at"],
+        last_checked_at=iso_utc(row["last_checked_at"]),
         last_check_status=row["last_check_status"],
         last_check_message=row["last_check_message"],
-        created_at=str(row["created_at"]),
+        created_at=iso_utc(row["created_at"]) or "",
     )
 
 

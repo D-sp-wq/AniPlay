@@ -16,6 +16,7 @@ from typing import Any
 
 from app.database import connect
 from app.services import download_service
+from app.services.events import record_event
 from app.services.jellyfin import JellyfinClient, notify_library_changed
 from app.services.downloaders import DownloaderError, TorrentStatus
 from app.services.organizer import (
@@ -235,6 +236,10 @@ async def _organize_task_locked(app: Any, task_id: int) -> OrganizeOutcome:
         )
         await db.commit()
         logger.info("整理完成：任务 %d → %s", task_id, organized_dir)
+        await _log_task_event(
+            db, task_id, "已整理进媒体库" + (f"（{len(plan.skipped)} 个文件被跳过）" if plan.skipped else ""),
+            "warn" if plan.skipped or jellyfin_error else "info",
+        )
         message = f"已整理到 {organized_dir}"
         if jellyfin_error:
             message += f"（通知 Jellyfin 刷新失败：{jellyfin_error}）"
@@ -246,6 +251,22 @@ async def _organize_task_locked(app: Any, task_id: int) -> OrganizeOutcome:
         )
     finally:
         await db.close()
+
+
+async def _log_task_event(db: Any, task_id: int, message: str, level: str) -> None:
+    async with db.execute(
+        "SELECT show_title, raw_title, episode, bangumi_id, subscription_id FROM download_tasks WHERE id = ?",
+        (task_id,),
+    ) as cur:
+        row = await cur.fetchone()
+    if row is None:
+        return
+    name = row["show_title"] or row["raw_title"]
+    label = f" 第 {row['episode']} 集" if row["episode"] else ""
+    await record_event(
+        db, "organize", f"《{name}》{label}：{message}", level=level,
+        task_id=task_id, bangumi_id=row["bangumi_id"], subscription_id=row["subscription_id"],
+    )
 
 
 async def _fail(
@@ -278,6 +299,7 @@ async def _fail(
             (message, task_id),
         )
     await db.commit()
+    await _log_task_event(db, task_id, f"整理失败：{message}", "error")
     return OrganizeOutcome("failed", message)
 
 

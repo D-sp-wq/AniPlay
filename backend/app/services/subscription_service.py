@@ -19,6 +19,7 @@ from typing import Any
 import aiosqlite
 
 from app.database import connect
+from app.services.events import record_event
 from app.services.download_service import (
     DuplicateDownload,
     InvalidDownloadTarget,
@@ -132,6 +133,13 @@ async def _fail(app: Any, sub_id: int, message: str) -> PollOutcome:
     db = await connect(app.state.settings.db_path)
     try:
         await _record_result(db, sub_id, outcome, baseline_done=False)
+        async with db.execute("SELECT title, bangumi_id FROM subscriptions WHERE id = ?", (sub_id,)) as cur:
+            sub = await cur.fetchone()
+        if sub is not None:
+            await record_event(
+                db, "poll", f"《{sub['title']}》检查失败：{message}", level="error",
+                subscription_id=sub_id, bangumi_id=sub["bangumi_id"],
+            )
     finally:
         await db.close()
     return outcome
@@ -240,6 +248,21 @@ async def _poll_locked(app: Any, sub_id: int) -> PollOutcome:
 
         await _remember(db, sub_id, rules, selection.to_baseline, "baseline")
         await db.commit()
+        for item in downloaded:
+            await record_event(
+                db, "download", f"《{title}》{_episode_label(item, rules)} 已开始下载",
+                subscription_id=sub_id, bangumi_id=bangumi_id,
+            )
+        for item in rejected:
+            await record_event(
+                db, "download", f"《{title}》{_episode_label(item, rules)} 被 qBittorrent 拒绝，请手动处理",
+                level="warn", subscription_id=sub_id, bangumi_id=bangumi_id,
+            )
+        if push_error:
+            await record_event(
+                db, "download", f"《{title}》推送下载失败：{push_error}", level="error",
+                subscription_id=sub_id, bangumi_id=bangumi_id,
+            )
 
         parts = [f"检索到 {len(response.items)} 条，符合规则 {len(candidates)} 条"]
         if downloaded:
@@ -267,6 +290,10 @@ async def _poll_locked(app: Any, sub_id: int) -> PollOutcome:
             if finished:
                 await db.execute("UPDATE subscriptions SET enabled = 0 WHERE id = ?", (sub_id,))
                 parts.append(f"第 {rules.max_episode} 集已下载，本季追完了，已自动暂停追踪")
+                await record_event(
+                    db, "poll", f"《{title}》本季追完了，已自动暂停追踪",
+                    subscription_id=sub_id, bangumi_id=bangumi_id,
+                )
 
         outcome = PollOutcome(
             status="error" if push_error else "ok",

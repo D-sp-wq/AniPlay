@@ -92,7 +92,7 @@ async function saveEdit(sub) {
 // 把数据库里的 UTC 时间（2026-12-18 08:55:30）显示成本地时间
 function formatTime(value) {
   if (!value) return ''
-  const date = new Date(value.replace(' ', 'T') + 'Z')
+  const date = new Date(value)
   if (Number.isNaN(date.getTime())) return value
   return date.toLocaleString([], { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })
 }

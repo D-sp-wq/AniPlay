@@ -73,7 +73,7 @@ export class ApiError extends Error {
   }
 }
 
-export async function apiRequest(method, path, { params = {}, body, baseUrl } = {}) {
+export async function apiRequest(method, path, { params = {}, body, baseUrl, timeoutMs } = {}) {
   const query = new URLSearchParams(params).toString()
   const resolvedPath = resolveApiUrl(path, baseUrl)
   const url = query ? `${resolvedPath}?${query}` : resolvedPath
@@ -84,7 +84,7 @@ export async function apiRequest(method, path, { params = {}, body, baseUrl } = 
   const init = {
     method,
     headers,
-    signal: AbortSignal.timeout(TIMEOUT_MS),
+    signal: AbortSignal.timeout(timeoutMs || TIMEOUT_MS),
   }
   if (body !== undefined) {
     headers['Content-Type'] = 'application/json'
@@ -123,7 +123,12 @@ export function apiGet(path, params = {}, options = {}) {
 }
 
 export function apiPost(path, body, options = {}) {
-  return apiRequest('POST', path, { params: options.params, body, baseUrl: options.baseUrl })
+  return apiRequest('POST', path, {
+    params: options.params,
+    body,
+    baseUrl: options.baseUrl,
+    timeoutMs: options.timeoutMs,
+  })
 }
 
 export function apiPatch(path, body, options = {}) {
