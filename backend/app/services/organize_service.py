@@ -16,6 +16,7 @@ from typing import Any
 
 from app.database import connect
 from app.services import download_service
+from app.services.jellyfin import JellyfinClient, notify_library_changed
 from app.services.downloaders import DownloaderError, TorrentStatus
 from app.services.organizer import (
     OrganizeError,
@@ -179,9 +180,16 @@ async def _organize_task_locked(app: Any, task_id: int) -> OrganizeOutcome:
         )
         await db.commit()
         logger.info("整理完成：任务 %d → %s", task_id, organized_dir)
+        # 通知 Jellyfin 扫描新文件（没设置 Jellyfin 时什么也不做；失败不影响整理结果）
+        jellyfin_error = await notify_library_changed(
+            JellyfinClient(app_settings.jellyfin_url, app_settings.jellyfin_api_key)
+        )
+        message = f"已整理到 {organized_dir}"
+        if jellyfin_error:
+            message += f"（通知 Jellyfin 刷新失败：{jellyfin_error}）"
         return OrganizeOutcome(
             "done",
-            f"已整理到 {organized_dir}",
+            message,
             moved=[str(path) for path in done],
             skipped=plan.skipped,
         )

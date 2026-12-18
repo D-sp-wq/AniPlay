@@ -111,3 +111,20 @@ export function updateAppSettings(payload) {
 export function testQbConnection(payload = {}) {
   return apiPost('/api/settings/test-qb', payload)
 }
+
+// Jellyfin 联动：状态与媒体库检查、创建 Anime 媒体库、移除指向下载目录的媒体库、立即扫描
+export function getJellyfinStatus() {
+  return apiGet('/api/jellyfin/status')
+}
+
+export function createJellyfinLibrary() {
+  return apiPost('/api/jellyfin/library')
+}
+
+export function removeJellyfinLibrary(name) {
+  return apiPost('/api/jellyfin/library/remove', { name })
+}
+
+export function refreshJellyfin() {
+  return apiPost('/api/jellyfin/refresh')
+}

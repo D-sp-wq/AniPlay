@@ -14,6 +14,8 @@ DEFAULTS: dict[str, str] = {
     "media_dir": "/media/Anime",
     "upload_limit_kbps": "0",
     "auto_organize": "true",
+    "jellyfin_url": "http://127.0.0.1:8096",
+    "jellyfin_api_key": "",
 }
 
 
@@ -25,6 +27,8 @@ class AppSettingsInternal(BaseModel):
     media_dir: str = "/media/Anime"
     upload_limit_kbps: int = 0
     auto_organize: bool = True  # 下载完成后自动整理到媒体库
+    jellyfin_url: str = "http://127.0.0.1:8096"
+    jellyfin_api_key: str = ""  # 留空表示不联动 Jellyfin
 
 
 class AppSettingsPublic(BaseModel):
@@ -35,6 +39,8 @@ class AppSettingsPublic(BaseModel):
     media_dir: str
     upload_limit_kbps: int
     auto_organize: bool
+    jellyfin_url: str
+    jellyfin_api_key_set: bool
 
 
 class AppSettingsUpdate(BaseModel):
@@ -46,6 +52,9 @@ class AppSettingsUpdate(BaseModel):
     media_dir: str | None = None
     upload_limit_kbps: int | None = Field(default=None, ge=0, le=1_000_000)
     auto_organize: bool | None = None
+    jellyfin_url: str | None = None
+    jellyfin_api_key: str | None = None
+    clear_jellyfin_api_key: bool = False
 
 
 async def read_app_settings(db: aiosqlite.Connection) -> AppSettingsInternal:
@@ -71,6 +80,8 @@ async def read_app_settings(db: aiosqlite.Connection) -> AppSettingsInternal:
         media_dir=values["media_dir"].strip() or DEFAULTS["media_dir"],
         upload_limit_kbps=upload_limit,
         auto_organize=values["auto_organize"].strip().lower() not in ("false", "0", "no", "off"),
+        jellyfin_url=values["jellyfin_url"].strip().rstrip("/") or DEFAULTS["jellyfin_url"],
+        jellyfin_api_key=values["jellyfin_api_key"].strip(),
     )
 
 
@@ -83,6 +94,8 @@ def to_public_settings(internal: AppSettingsInternal) -> AppSettingsPublic:
         media_dir=internal.media_dir,
         upload_limit_kbps=internal.upload_limit_kbps,
         auto_organize=internal.auto_organize,
+        jellyfin_url=internal.jellyfin_url,
+        jellyfin_api_key_set=bool(internal.jellyfin_api_key),
     )
 
 
@@ -117,6 +130,15 @@ async def update_app_settings(
         updates["upload_limit_kbps"] = str(payload.upload_limit_kbps)
     if payload.auto_organize is not None:
         updates["auto_organize"] = "true" if payload.auto_organize else "false"
+
+    if payload.jellyfin_url is not None:
+        cleaned = payload.jellyfin_url.strip().rstrip("/")
+        if cleaned:
+            updates["jellyfin_url"] = cleaned
+    if payload.clear_jellyfin_api_key:
+        updates["jellyfin_api_key"] = ""
+    elif payload.jellyfin_api_key is not None and payload.jellyfin_api_key.strip() != "":
+        updates["jellyfin_api_key"] = payload.jellyfin_api_key.strip()
 
     for key, value in updates.items():
         await db.execute(

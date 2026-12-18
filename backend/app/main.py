@@ -29,6 +29,7 @@ from app.routers import (
     calendar,
     downloads,
     health,
+    jellyfin as jellyfin_router,
     resources,
     settings as settings_router,
     subscriptions,
@@ -147,6 +148,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(downloads.router)
     app.include_router(subscriptions.router)
     app.include_router(settings_router.router)
+    app.include_router(jellyfin_router.router)
     _mount_frontend(app, settings)
     return app
 

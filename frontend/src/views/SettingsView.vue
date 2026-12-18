@@ -2,7 +2,16 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 
-import { getAppSettings, getHealth, testQbConnection, updateAppSettings } from '../api'
+import {
+  createJellyfinLibrary,
+  getAppSettings,
+  getHealth,
+  getJellyfinStatus,
+  refreshJellyfin,
+  removeJellyfinLibrary,
+  testQbConnection,
+  updateAppSettings,
+} from '../api'
 import { getServerUrl, getStoredServerUrl, isDesktopApp, setServerUrl } from '../api/client'
 import {
   MODE_LABELS,
@@ -39,8 +48,17 @@ const appForm = ref({
   media_dir: '/media/Anime',
   upload_limit_kbps: 0,
   auto_organize: true,
+  jellyfin_url: 'http://127.0.0.1:8096',
+  jellyfin_api_key: '',
 })
 const qbPasswordSet = ref(false)
+const jellyfinKeySet = ref(false)
+
+// Jellyfin 联动状态
+const jellyfin = ref(null) // /api/jellyfin/status 的结果
+const jellyfinBusy = ref('') // 正在进行的操作：'status' | 'create' | 'refresh' | 库名（移除中）
+const jellyfinMessage = ref('')
+const jellyfinError = ref('')
 const loadingAppSettings = ref(true)
 const appSettingsError = ref('')
 const savingAppSettings = ref(false)
@@ -108,7 +126,10 @@ async function loadBackendSettings() {
     appForm.value.media_dir = s.media_dir
     appForm.value.upload_limit_kbps = s.upload_limit_kbps
     appForm.value.auto_organize = s.auto_organize
+    appForm.value.jellyfin_url = s.jellyfin_url
+    appForm.value.jellyfin_api_key = ''
     qbPasswordSet.value = s.qb_password_set
+    jellyfinKeySet.value = s.jellyfin_api_key_set
   } catch (e) {
     appSettingsError.value = e.message
   } finally {
@@ -135,6 +156,31 @@ async function handleTestQb() {
   }
 }
 
+async function runJellyfin(kind, action) {
+  if (jellyfinBusy.value) return
+  jellyfinBusy.value = kind
+  jellyfinMessage.value = ''
+  jellyfinError.value = ''
+  try {
+    const result = await action()
+    if (result?.message) jellyfinMessage.value = result.message
+    if (kind !== 'status') jellyfin.value = await getJellyfinStatus()
+    else jellyfin.value = result
+  } catch (e) {
+    jellyfinError.value = e.message
+  } finally {
+    jellyfinBusy.value = ''
+  }
+}
+
+const checkJellyfin = () => runJellyfin('status', getJellyfinStatus)
+const makeJellyfinLibrary = () => runJellyfin('create', createJellyfinLibrary)
+const scanJellyfin = () => runJellyfin('refresh', refreshJellyfin)
+function dropJellyfinLibrary(name) {
+  if (!window.confirm(`移除 Jellyfin 里的媒体库「${name}」？只是不再在 Jellyfin 里显示它，磁盘上的文件不会动。`)) return
+  runJellyfin(name, () => removeJellyfinLibrary(name))
+}
+
 async function handleSaveAppSettings() {
   savingAppSettings.value = true
   appSaved.value = false
@@ -147,13 +193,19 @@ async function handleSaveAppSettings() {
       media_dir: appForm.value.media_dir,
       upload_limit_kbps: Number(appForm.value.upload_limit_kbps) || 0,
       auto_organize: Boolean(appForm.value.auto_organize),
+      jellyfin_url: appForm.value.jellyfin_url,
     }
     if (appForm.value.qb_password) {
       payload.qb_password = appForm.value.qb_password
     }
+    if (appForm.value.jellyfin_api_key) {
+      payload.jellyfin_api_key = appForm.value.jellyfin_api_key
+    }
     const updated = await updateAppSettings(payload)
     qbPasswordSet.value = updated.qb_password_set
+    jellyfinKeySet.value = updated.jellyfin_api_key_set
     appForm.value.qb_password = ''
+    appForm.value.jellyfin_api_key = ''
     appSaved.value = true
   } catch (e) {
     appSettingsError.value = e.message
@@ -555,6 +607,30 @@ onBeforeUnmount(() => {
             </span>
           </label>
 
+          <label class="space-y-1">
+            <span class="text-xs font-medium text-slate-700 dark:text-slate-300">Jellyfin 地址</span>
+            <input
+              v-model="appForm.jellyfin_url"
+              type="url"
+              placeholder="http://127.0.0.1:8096"
+              class="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 text-sm dark:border-slate-700 dark:bg-slate-950"
+            />
+          </label>
+
+          <label class="space-y-1">
+            <span class="text-xs font-medium text-slate-700 dark:text-slate-300">
+              Jellyfin API 密钥
+              <span v-if="jellyfinKeySet" class="ml-1 font-normal text-emerald-600 dark:text-emerald-400">已设置（留空表示不修改）</span>
+            </span>
+            <input
+              v-model="appForm.jellyfin_api_key"
+              type="password"
+              autocomplete="off"
+              placeholder="在 Jellyfin 控制台 → API 密钥 里创建"
+              class="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 text-sm dark:border-slate-700 dark:bg-slate-950"
+            />
+          </label>
+
           <label class="space-y-1 sm:col-span-2">
             <span class="text-xs font-medium text-slate-700 dark:text-slate-300">下载时上传限速（KB/s，0 表示不限速）</span>
             <input
@@ -597,6 +673,100 @@ onBeforeUnmount(() => {
           "
         >
           {{ qbTestResult.message }}
+        </div>
+
+        <!-- Jellyfin 联动：整理完成后自动通知 Jellyfin 扫描；这里检查媒体库是否配置对 -->
+        <div class="space-y-3 border-t border-slate-100 pt-4 dark:border-slate-800">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 class="text-sm font-bold text-slate-900 dark:text-slate-100">Jellyfin 联动</h3>
+              <p class="text-xs text-slate-500 dark:text-slate-400">
+                设好密钥并保存后，每集整理完成会自动通知 Jellyfin 扫描，不需要手动刷新。
+              </p>
+            </div>
+            <div class="flex flex-wrap gap-2">
+              <button
+                type="button"
+                :disabled="jellyfinBusy !== ''"
+                class="rounded-xl border border-slate-200 bg-white px-3.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-60 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+                @click="checkJellyfin"
+              >
+                {{ jellyfinBusy === 'status' ? '检查中…' : '检查 Jellyfin（请先保存设置）' }}
+              </button>
+              <button
+                v-if="jellyfin?.connected"
+                type="button"
+                :disabled="jellyfinBusy !== ''"
+                class="rounded-xl border border-slate-200 bg-white px-3.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-60 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+                @click="scanJellyfin"
+              >
+                {{ jellyfinBusy === 'refresh' ? '通知中…' : '立即扫描媒体库' }}
+              </button>
+            </div>
+          </div>
+
+          <p v-if="jellyfinMessage" class="text-xs font-medium text-emerald-600 dark:text-emerald-400">{{ jellyfinMessage }}</p>
+          <p v-if="jellyfinError" class="text-xs font-medium text-rose-600 dark:text-rose-400">{{ jellyfinError }}</p>
+
+          <div v-if="jellyfin" class="space-y-2 text-xs">
+            <p :class="jellyfin.connected ? 'text-emerald-700 dark:text-emerald-300' : 'text-rose-600 dark:text-rose-400'">
+              {{ jellyfin.message }}
+            </p>
+
+            <template v-if="jellyfin.connected">
+              <ul class="space-y-1.5">
+                <li
+                  v-for="lib in jellyfin.libraries"
+                  :key="lib.name"
+                  class="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 px-3 py-2 dark:border-slate-700"
+                >
+                  <div class="min-w-0">
+                    <span class="font-medium text-slate-800 dark:text-slate-200">{{ lib.name }}</span>
+                    <span class="ml-2 break-all text-slate-500 dark:text-slate-400">{{ lib.paths.join('，') }}</span>
+                    <span
+                      v-if="lib.covers_media_dir"
+                      class="ml-2 rounded bg-emerald-100 px-1.5 py-0.5 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300"
+                    >
+                      整理目录 ✓
+                    </span>
+                    <span
+                      v-if="lib.inside_download_dir"
+                      class="ml-2 rounded bg-amber-100 px-1.5 py-0.5 text-amber-700 dark:bg-amber-950/60 dark:text-amber-300"
+                    >
+                      指向下载目录
+                    </span>
+                  </div>
+                  <button
+                    v-if="lib.inside_download_dir && !lib.covers_media_dir"
+                    type="button"
+                    :disabled="jellyfinBusy !== ''"
+                    class="rounded-lg border border-rose-200 px-2.5 py-1 text-rose-600 hover:bg-rose-50 disabled:opacity-60 dark:border-rose-900/60 dark:text-rose-400 dark:hover:bg-rose-950/40"
+                    @click="dropJellyfinLibrary(lib.name)"
+                  >
+                    {{ jellyfinBusy === lib.name ? '移除中…' : '移除这个媒体库' }}
+                  </button>
+                </li>
+              </ul>
+
+              <div v-if="!jellyfin.media_library_ready" class="rounded-lg bg-amber-50 px-3 py-2 text-amber-800 dark:bg-amber-950/40 dark:text-amber-300">
+                还没有媒体库包含整理目录 {{ jellyfin.media_dir }}，整理好的番剧 Jellyfin 看不到。
+                <button
+                  type="button"
+                  :disabled="jellyfinBusy !== ''"
+                  class="ml-1 rounded-lg bg-indigo-600 px-2.5 py-1 font-medium text-white hover:bg-indigo-500 disabled:opacity-60"
+                  @click="makeJellyfinLibrary"
+                >
+                  {{ jellyfinBusy === 'create' ? '创建中…' : '创建「Anime」媒体库' }}
+                </button>
+              </div>
+              <p
+                v-if="jellyfin.libraries.some((l) => l.inside_download_dir)"
+                class="text-slate-500 dark:text-slate-400"
+              >
+                指向下载目录的媒体库会把还没整理的文件也列出来，整理后可能出现重复条目，建议移除（只是不在 Jellyfin 里显示，文件不会被删）。
+              </p>
+            </template>
+          </div>
         </div>
       </template>
     </section>
