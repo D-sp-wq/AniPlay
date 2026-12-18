@@ -119,3 +119,44 @@ INFO:     Uvicorn running on http://127.0.0.1:8001 (Press CTRL+C to quit)
 - **端口被占用**：Port 创建后不能改，只能删掉部署再用别的端口重建（1024～65535，避开保留端口和其他模块用的端口）。删除部署不会删掉 `/var/lib/aniplay` 里的数据。
 - **数据库不见了**：检查 `ANIPLAY_DATA_DIR` 是否设置成 `/var/lib/aniplay`。删除部署不会删掉 `/var/lib/aniplay`。
 - **网页界面**：后端会自动查找 `/var/lib/aniplay/frontend`（以及 `ANIPLAY_FRONTEND_DIR` 或仓库内的 `frontend/dist`）来托管前端网页。把在 Mac 上构建好的 `frontend/dist` 同步到手机的 `/var/lib/aniplay/frontend` 后，打开 <http://127.0.0.1:8001>（或 Tailscale 地址）即可直接浏览完整网页，且重新部署代码时不会被 `git clean` 删掉。
+
+---
+
+## 6. 用电脑访问手机文件（Nest 共享）
+
+手机当 NAS 用：电脑（Mac）通过 SMB 连到手机的 `Nest` 共享，往里放番剧、下载文件和照片。这个共享**不是 homedroid 自带的功能**，而是跑在手机 Debian chroot（见 [`proxy-mihomo.md`](./proxy-mihomo.md) 同一个 chroot）里的 Samba。
+
+### 怎么连（Mac）
+
+1. Finder 按 `⌘K`，输入 `smb://<手机局域网 IP>/Nest`（例如 `smb://192.168.1.100/Nest`），点「连接」。
+2. 选「注册用户」，用户名 `nas`，密码是当初给 Samba 用户 `nas` 设置的那个（可以勾选「记住此密码」）。
+3. 里面有三个文件夹：`Anime`（番剧库）、`Downloads`（下载目录）、`Photos`（照片）。它们就是手机上 homedroid 的 `/media`，和 qBittorrent、Jellyfin 看到的是同一个目录。
+4. 只能在同一 Wi-Fi 下连；在外面需要先在手机上登录 Tailscale。
+
+不想用 Finder 时，也可以用 `scp -O 文件 phone-root:/mnt/homedroid-media/Downloads/`（手机上没有 rsync，必须加 `-O`）。
+
+### 手机上的相关文件（都在 root 下）
+
+| 文件 | 作用 |
+| :--- | :--- |
+| `/etc/samba/smb.conf`（Debian 里） | 共享名 `[Nest]`、用户 `nas`、路径 `/mnt/homedroid-media`；改名就改这个方括号里的名字，然后 `smbcontrol smbd reload-config` |
+| `/data/adb/service.d/debian-samba.sh` | 开机脚本：等手机启动完成、再等 40 秒后调用下面的脚本 |
+| `/data/local/chroot/debian-samba.sh` | 把 homedroid 的媒体目录挂载到 chroot 的 `/mnt/homedroid-media`，再启动 `smbd`；启动后会检查共享里是否真的看得到内容 |
+| `/data/local/chroot/debian.sh` | 进入 chroot 的脚本，负责挂载 `proc`、`sys`、`dev` 等 |
+
+### 踩过的坑：连上了但共享是空的 / 复制报 -43
+
+- **现象**：Finder 连接成功，但 `Nest` 里什么都没有，往里拖文件报「找不到所需项目（错误 -43）」，并且没有写权限。
+- **原因**：`debian.sh` 原来用 `mountpoint -q` 判断 chroot 根目录是否已挂载，但对这种「目录绑定挂载到自己」的情况它总判断为「没挂」，于是每调用一次就多叠一层挂载（排查时已经叠了 2047 层）。新叠的一层不带子挂载，会盖住已经挂好的 `/mnt/homedroid-media`，在那之后启动的 `smbd` 就只看到一个空目录。
+- **已修复（2026-12-18）**：`debian.sh` 改成查 `/proc/mounts`，反复调用不再叠层；`debian-samba.sh` 现在会检查 `smbd` 是否看得到 `Downloads`，看不到就重启，并改用「目录里有没有内容」判断是否已挂载。原脚本留有 `.bak` 备份。
+- **临时恢复办法**（共享又变空时）：
+  ```bash
+  ssh phone-root 'pkill -x smbd; sleep 2; smbd -D'
+  ```
+- **清理旧的叠层**：已经叠起来的挂载不影响使用，也不会再增长，重启手机即可清掉。
+- **另一个 -43 来源**：复制 iCloud 里「仅在线、未下载」的文件，Finder 也会报同样的 -43，与手机无关。先在 Finder 里右键选「立即下载」再复制。
+
+### 注意
+
+- 照片只存在这一部手机上，没有备份。重要的照片请在电脑或网盘里另留一份。
+- 手机重启后要先解锁一次，Samba 才会自动起来（见下一节第一条）。
