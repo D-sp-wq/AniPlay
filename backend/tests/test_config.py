@@ -85,3 +85,20 @@ def test_env_file_with_utf8_bom_is_read(tmp_path):
     env = tmp_path / ".env"
     env.write_text("ANIPLAY_PORT=9100\n", encoding="utf-8-sig")
     assert Settings(_env_file=env).port == 9100
+
+
+def test_env_file_in_the_data_directory_is_read_and_wins_over_backend_env(tmp_path, monkeypatch):
+    """手机上重新部署会覆盖代码目录（backend/.env 会丢），数据目录里的 .env 要能保住监听地址等设置。"""
+    from app import config
+
+    backend_env = tmp_path / "backend.env"
+    data_env = tmp_path / "data.env"
+    backend_env.write_text("ANIPLAY_HOST=127.0.0.5\nANIPLAY_POLL_INTERVAL_MINUTES=45\n", encoding="utf-8")
+    data_env.write_text("ANIPLAY_HOST=0.0.0.0\n", encoding="utf-8")
+    monkeypatch.delenv("ANIPLAY_HOST", raising=False)
+    monkeypatch.delenv("ANIPLAY_POLL_INTERVAL_MINUTES", raising=False)
+    loaded = config.Settings(_env_file=(backend_env, data_env))
+    assert loaded.host == "0.0.0.0"  # 数据目录的优先
+    assert loaded.poll_interval_minutes == 45  # 没被覆盖的仍然来自 backend/.env
+    # 默认的配置文件列表里确实包含数据目录里的 .env
+    assert config.Settings.model_config["env_file"][-1].name == ".env"

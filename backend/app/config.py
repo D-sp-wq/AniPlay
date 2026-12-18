@@ -1,9 +1,10 @@
 """读取配置。
 
-配置来源优先级（高 → 低）：系统环境变量 > `backend/.env` 文件 > 下面写的默认值。
+配置来源优先级（高 → 低）：系统环境变量 > 数据目录里的 `.env` > `backend/.env` > 下面写的默认值。
 所有配置项的环境变量名都以 `ANIPLAY_` 开头，例如 `ANIPLAY_PROXY`。
 """
 
+import os
 from functools import lru_cache
 from pathlib import Path
 import sys
@@ -21,13 +22,16 @@ if getattr(sys, "frozen", False):
 else:
     DEFAULT_DATA_DIR = PROJECT_ROOT / "data"
 ENV_FILE = BACKEND_DIR / ".env"
+# 数据目录里的 .env：重新部署（覆盖代码目录）不会丢，手机上的监听地址等设置放这里最稳妥。
+# 数据目录位置本身只能来自环境变量 ANIPLAY_DATA_DIR（homedroid 会注入），否则用默认位置。
+_DATA_DIR_ENV_FILE = Path(os.environ.get("ANIPLAY_DATA_DIR") or DEFAULT_DATA_DIR).expanduser() / ".env"
 
 _PROXY_SCHEMES = ("http://", "https://", "socks5://", "socks5h://")
 
 
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
-        env_file=ENV_FILE,
+        env_file=(ENV_FILE, _DATA_DIR_ENV_FILE),  # 后面的优先
         env_file_encoding="utf-8-sig",  # 兼容 Windows 记事本保存时带的 BOM
         env_prefix="ANIPLAY_",
         extra="ignore",

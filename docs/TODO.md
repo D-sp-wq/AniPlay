@@ -58,7 +58,7 @@
 
 ## D. 文档与收尾
 
-- [ ] D0 推送 GitHub（需用户同意；先 fetch 确认 origin/main，推送后 homedroid 5 分钟内自动重新部署）
+- [x] D0 推送 GitHub（2026-12-18 完成，合并了 origin/main 的 CHANGELOG 和 SMB 指南；推送后 homedroid 自动重新部署，发现 `backend/.env` 被删，已改为读取数据目录里的 `.env`）
 - [ ] D1 补完 PLAN 1.2 手机冒烟测试剩余项
   - 验收：Tailscale 远程访问、整理后 Jellyfin 识别两项有实测结果，写入 `docs/deploy-homedroid.md`，并把 1.2 勾上。
 - [ ] D2 `THIRD_PARTY_NOTICES.md` 与 AutoBangumi 借鉴核对（PLAN Phase 2 开工前项）
