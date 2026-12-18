@@ -140,3 +140,19 @@ def test_parse_numeric_titles_and_collections(raw, episode, is_collection):
 )
 def test_parse_more_season_forms(raw, season):
     assert parse_title(raw).season == season
+
+
+def test_codec_bitdepth_is_not_a_collection_range():
+    parsed = parse_title("[Group] Show - 05 [WebRip 1080p x265-10bit AAC][CHS]")
+    assert parsed.is_collection is False
+    assert parsed.episode == "05"
+    assert parse_title("[G] Show - 07 [1080p x264-8bit]").episode == "07"
+    assert parse_title("[G] Show [01-12][1080p]").is_collection is True
+
+
+def test_s02e05_keeps_its_season_and_unmarked_titles_are_not_explicit():
+    parsed = parse_title("[G] Show S02E05 [1080p]")
+    assert (parsed.season, parsed.season_explicit, parsed.episode) == (2, True, "05")
+    plain = parse_title("[G] Show - 05 [1080p]")
+    assert (plain.season, plain.season_explicit) == (1, False)
+    assert parse_title("Show 第二季 - 03").season_explicit is True

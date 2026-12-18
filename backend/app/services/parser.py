@@ -44,7 +44,7 @@ _SUBTITLE_PATTERNS: list[tuple[re.Pattern[str], str]] = [
 ]
 
 _SEASON_RE = re.compile(
-    r"(?:\bS(?:eason)?\s*0?(\d{1,2})\b"
+    r"(?:\bS(?:eason)?\s*0?(\d{1,2})(?:\b|(?=E\d))"
     r"|\b(\d{1,2})(?:st|nd|rd|th)\s+Season\b"
     r"|第\s*([一二三四五六七八九十\d]{1,3})\s*[季部期])",
     re.IGNORECASE,
@@ -52,7 +52,7 @@ _SEASON_RE = re.compile(
 
 _COLLECTION_RE = re.compile(
     r"(?:"
-    r"(?<![\d.])\d{1,3}[-~～]\d{1,3}(?![\d.])"  # 01-12（连写；“某番 2 - 05”里的 - 前后有空格，不算范围）
+    r"(?<![\d.A-Za-z])\d{1,3}[-~～]\d{1,3}(?![\d.A-Za-z])"  # 01-12（连写；“某番 2 - 05”里的 - 前后有空格，不算范围）
     r"|[\[\(（【]\s*\d{1,3}\s*[-~～]\s*\d{1,3}\s*(?:END|Fin|完)?\s*[\]\)）】]"  # [01 - 12] / [01-12 Fin]
     r"|\bEP?\d{1,3}\s*[-~～]\s*EP?\d{1,3}\b"  # EP01-EP12
     r"|全\s*\d{1,3}\s*[话集話]|合集|Complete|BD[- ]?Box"
@@ -78,6 +78,7 @@ class ParsedTitle(BaseModel):
     subgroup: str | None = None
     title: str
     season: int = 1
+    season_explicit: bool = False  # 标题里是否明确写了季度（没写时 season 只是默认的 1）
     episode: str | None = None
     resolution: str | None = None
     codec: str | None = None
@@ -104,16 +105,17 @@ def _chinese_to_int(text: str) -> int | None:
     return tens_value * 10 + ones_value
 
 
-def _parse_season(text: str) -> int:
+def _parse_season(text: str) -> int | None:
+    """标题里明确写了第几季就返回，没写返回 None（调用方决定怎么看待“没写”）。"""
     match = _SEASON_RE.search(text)
     if not match:
-        return 1
+        return None
     raw_num = match.group(1) or match.group(2) or match.group(3)
     if not raw_num:
-        return 1
+        return None
     if raw_num.isdigit():
         return max(1, int(raw_num))
-    return _chinese_to_int(raw_num) or 1
+    return _chinese_to_int(raw_num) or None
 
 
 def _parse_episode(text: str, is_collection: bool) -> str | None:
@@ -152,7 +154,7 @@ def parse_title(raw_title: str) -> ParsedTitle:
     resolution = _match_first(_RESOLUTION_PATTERNS, cleaned)
     codec = _match_first(_CODEC_PATTERNS, cleaned)
     subtitle = _match_first(_SUBTITLE_PATTERNS, cleaned)
-    season = _parse_season(cleaned)
+    explicit_season = _parse_season(cleaned)
     is_collection = bool(_COLLECTION_RE.search(cleaned))
     episode = _parse_episode(cleaned, is_collection)
     title = _extract_clean_title(cleaned, subgroup)
@@ -160,7 +162,8 @@ def parse_title(raw_title: str) -> ParsedTitle:
     return ParsedTitle(
         subgroup=subgroup,
         title=title,
-        season=season,
+        season=explicit_season or 1,
+        season_explicit=explicit_season is not None,
         episode=episode,
         resolution=resolution,
         codec=codec,

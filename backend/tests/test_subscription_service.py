@@ -397,3 +397,32 @@ def test_nothing_matching_does_not_count_as_first_check(env):
 
     env.sources.results["某番"] = [make_item("ANi", n, str(n)) for n in (5, 4, 3, 2, 1)]
     assert check(env, sub_id)["downloaded"] == ["第 05 集"]
+
+
+def test_finished_season_is_paused_automatically(env):
+    env.sources.results["某番"] = [make_item("ANi", 12, "c")]
+    sub_id = subscribe(env, max_episode=12)
+    result = check(env, sub_id)
+    assert result["downloaded"] == ["第 12 集"]
+    assert "追完" in result["message"]
+    assert sub_row(env, sub_id)["enabled"] is False
+
+
+def test_stored_episode_is_not_offset_twice_when_loading_seen_episodes(env):
+    """offset=2：本地第 5 集存成“05”，重新载入时不能被再减一次变成第 3 集，导致第 3 集被误当成已下载。"""
+    env.sources.results["某番"] = [make_item("ANi", 7, "7")]  # 连续编号 7 → 本季第 5 集
+    sub_id = subscribe(env, episode_offset=2)
+    check(env, sub_id)
+    assert tasks(env)[0]["episode"] == "05"
+    env.sources.results["某番"] = [make_item("ANi", 5, "5"), make_item("ANi", 7, "7")]  # 5 → 本季第 3 集
+    assert check(env, sub_id)["downloaded"] == ["第 03 集"]
+
+
+def test_a_page_that_is_not_rss_is_an_error_not_a_quiet_ok():
+    from app.services.sources.base import SourceError
+    from app.services.sources.mikan import MikanSource
+
+    with pytest.raises(SourceError, match="不是有效的 RSS"):
+        MikanSource.parse_rss("<html><body>Just a moment...</body></html>")
+    empty_but_valid = '<?xml version="1.0"?><rss version="2.0"><channel><title>x</title></channel></rss>'
+    assert MikanSource.parse_rss(empty_but_valid) == []

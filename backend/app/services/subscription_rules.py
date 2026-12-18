@@ -118,8 +118,12 @@ def reject_reason(item: ResourceItem, rules: Rules) -> str | None:
     episode = rules.episode_of(item)
     if episode is None or int(episode) < 1:
         return "认不出集数"
-    if parsed.season != rules.season:
-        return f"季度不符（资源是第 {parsed.season} 季）"
+    if parsed.season_explicit:
+        if parsed.season != rules.season:
+            return f"季度不符（资源是第 {parsed.season} 季）"
+    elif rules.season > 1 and rules.episode_offset <= 0:
+        # 没写季度：订阅第 1 季时当作第 1 季；订阅后面的季度时，只有设了“集数偏移”（说明字幕组是连续编号）才认
+        return f"没标明第几季，无法确认是第 {rules.season} 季（字幕组如果是连续编号，请设置集数偏移）"
     if rules.max_episode and int(episode) > rules.max_episode:
         return f"集数 {episode} 超过本季总话数 {rules.max_episode}（可能是连续编号，可设置集数偏移）"
     if rules.subgroups and subgroup_rank(parsed.subgroup, rules.subgroups) is None:

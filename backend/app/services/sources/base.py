@@ -4,6 +4,7 @@ import base64
 import binascii
 import re
 from abc import ABC, abstractmethod
+from typing import Any
 
 import httpx
 from pydantic import BaseModel
@@ -94,3 +95,13 @@ class BaseSource(ABC):
         self, client: httpx.AsyncClient, keyword: str, limit: int = 30
     ) -> list[ResourceItem]:
         """按关键词检索资源条目。"""
+
+
+def parse_feed_or_raise(xml_text: str, site: str) -> Any:
+    """解析 RSS。返回的不是 RSS（验证码页、代理登录页、被截断的内容）时报错，而不是当成“没有新资源”。"""
+    import feedparser
+
+    feed = feedparser.parse(xml_text)
+    if not feed.entries and (feed.bozo or "<rss" not in xml_text[:2000].lower() and "<feed" not in xml_text[:2000].lower()):
+        raise SourceError(f"{site} 返回的不是有效的 RSS（可能被网络拦截或站点异常）")
+    return feed

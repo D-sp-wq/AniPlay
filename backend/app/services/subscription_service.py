@@ -79,7 +79,7 @@ async def _load_seen(
         async for row in cursor:
             if row["info_hash"]:
                 resources.add(str(row["info_hash"]).lower())
-            key = episode_key(row["episode"], rules.episode_offset)
+            key = episode_key(row["episode"], 0)  # 已经是本季编号，不能再减一次偏移
             if key:
                 episodes.add(key)
     # 其他来源已经下过的相同资源（比如手动下载），按 info_hash 全局排除
@@ -258,6 +258,15 @@ async def _poll_locked(app: Any, sub_id: int) -> PollOutcome:
             parts.append("部分资源站不可用：" + "；".join(response.warnings))
         if push_error:
             parts.append(f"下载器出错：{push_error}")
+
+        # 整季追完了（最后一集已经下载过）就不再每隔几十分钟去查资源站了
+        finished = False
+        if rules.max_episode and not push_error:
+            _, now_seen = await _load_seen(db, sub_id, rules)
+            finished = str(rules.max_episode) in now_seen
+            if finished:
+                await db.execute("UPDATE subscriptions SET enabled = 0 WHERE id = ?", (sub_id,))
+                parts.append(f"第 {rules.max_episode} 集已下载，本季追完了，已自动暂停追踪")
 
         outcome = PollOutcome(
             status="error" if push_error else "ok",

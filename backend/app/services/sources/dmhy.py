@@ -1,10 +1,11 @@
 """DMHY（动漫花园）RSS 资源搜索适配器。"""
 
-import feedparser
+import asyncio
+
 import httpx
 
 from app.services.parser import parse_title
-from app.services.sources.base import BaseSource, ResourceItem, SourceError, extract_info_hash, format_size
+from app.services.sources.base import BaseSource, ResourceItem, SourceError, extract_info_hash, parse_feed_or_raise, format_size
 
 DMHY_SEARCH_RSS = "https://share.dmhy.org/topics/rss/rss.xml"
 
@@ -24,11 +25,12 @@ class DmhySource(BaseSource):
         except httpx.HTTPError as exc:
             raise SourceError(f"DMHY 请求失败：{exc.__class__.__name__}") from exc
 
-        return self.parse_rss(xml_text, limit=limit)
+        # 解析 RSS 比较吃 CPU，放到线程里，别卡住整个服务
+        return await asyncio.to_thread(self.parse_rss, xml_text, limit)
 
     @classmethod
     def parse_rss(cls, xml_text: str, limit: int = 30) -> list[ResourceItem]:
-        feed = feedparser.parse(xml_text)
+        feed = parse_feed_or_raise(xml_text, "DMHY")
         items: list[ResourceItem] = []
 
         for entry in feed.entries[:limit]:

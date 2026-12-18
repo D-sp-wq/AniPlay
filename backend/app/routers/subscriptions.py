@@ -1,5 +1,6 @@
 """追番订阅管理接口。"""
 
+import sqlite3
 from typing import Literal
 
 from fastapi import APIRouter, HTTPException, Path, Request
@@ -118,34 +119,37 @@ async def create_subscription(
             if await cursor.fetchone() is not None:
                 raise HTTPException(status_code=409, detail="该番剧已经在追番列表中")
 
-        cursor = await db.execute(
-            """
-            INSERT INTO subscriptions (
-                bangumi_id, title, poster_url, source, rss_url,
-                subgroup_filter, resolution_filter, include_keywords,
-                exclude_keywords, save_dir, season, enabled, search_keyword,
-                episode_offset, max_episode
+        try:
+            cursor = await db.execute(
+                """
+                INSERT INTO subscriptions (
+                    bangumi_id, title, poster_url, source, rss_url,
+                    subgroup_filter, resolution_filter, include_keywords,
+                    exclude_keywords, save_dir, season, enabled, search_keyword,
+                    episode_offset, max_episode
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    body.bangumi_id,
+                    body.title.strip(),
+                    body.poster_url,
+                    body.source,
+                    body.rss_url.strip(),
+                    body.subgroup_filter.strip(),
+                    body.resolution_filter.strip(),
+                    body.include_keywords.strip(),
+                    body.exclude_keywords.strip(),
+                    body.save_dir.strip(),
+                    body.season,
+                    1 if body.enabled else 0,
+                    body.search_keyword.strip(),
+                    body.episode_offset,
+                    body.max_episode,
+                ),
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """,
-            (
-                body.bangumi_id,
-                body.title.strip(),
-                body.poster_url,
-                body.source,
-                body.rss_url.strip(),
-                body.subgroup_filter.strip(),
-                body.resolution_filter.strip(),
-                body.include_keywords.strip(),
-                body.exclude_keywords.strip(),
-                body.save_dir.strip(),
-                body.season,
-                1 if body.enabled else 0,
-                body.search_keyword.strip(),
-                body.episode_offset,
-                body.max_episode,
-            ),
-        )
+        except sqlite3.IntegrityError as exc:  # 两个请求同时添加同一部番时，数据库的唯一约束兜底
+            raise HTTPException(status_code=409, detail="该番剧已经在追番列表中") from exc
         sub_id = cursor.lastrowid
         await db.commit()
 

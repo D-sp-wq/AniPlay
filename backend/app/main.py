@@ -70,6 +70,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 id="auto-organize",
                 max_instances=1,  # 上一次还没跑完就不再启动新的
                 coalesce=True,
+                misfire_grace_time=None,  # 手机休眠/卡顿后醒来，错过的任务仍然补跑一次
             )
             scheduler.add_job(
                 poll_job,
@@ -79,6 +80,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 id="poll-subscriptions",
                 max_instances=1,
                 coalesce=True,
+                misfire_grace_time=None,
                 # 启动一分钟后先查一次，之后按间隔查
                 next_run_time=datetime.now(timezone.utc) + timedelta(seconds=60),
             )

@@ -217,3 +217,19 @@ def test_empty_or_single_input(episodes):
     selection = pick(items, first_run=True)
     assert len(selection.to_download) == len(episodes)
     assert selection.to_baseline == []
+
+
+def test_unmarked_later_season_needs_an_episode_offset_but_season_one_accepts_unmarked():
+    from app.services.parser import parse_title
+    from app.services.sources.base import ResourceItem
+    from app.services.subscription_rules import Rules, reject_reason
+
+    def item(title):
+        return ResourceItem(title=title, source="mikan", parsed=parse_title(title))
+
+    unmarked = item("[LoliHouse] Show - 38 [1080p]")
+    assert reject_reason(unmarked, Rules(season=1)) is None
+    assert "没标明第几季" in reject_reason(unmarked, Rules(season=2))
+    assert reject_reason(unmarked, Rules(season=2, episode_offset=28)) is None
+    # 明确写了别的季度，什么情况下都不收
+    assert "季度不符" in reject_reason(item("[G] Show S01E05 [1080p]"), Rules(season=2, episode_offset=28))
