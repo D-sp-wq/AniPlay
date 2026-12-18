@@ -1,6 +1,14 @@
 // 后端接口列表。每个函数对应一个后端接口，返回后端给的 JSON 数据。
 import { apiDelete, apiGet, apiPatch, apiPost, apiPut } from './client'
 
+// 会改变整体状态（下载、整理、订阅、设置）的操作成功后，通知顶栏状态条马上刷新，不用等下一个 30 秒
+function thenRefreshStatus(promise) {
+  return promise.then((result) => {
+    if (typeof window !== 'undefined') window.dispatchEvent(new Event('aniplay:status-changed'))
+    return result
+  })
+}
+
 // 服务状态：{ status, version, schema_version }
 export function getHealth(options = {}) {
   return apiGet('/api/health', {}, options)
@@ -57,7 +65,7 @@ export function getDownloads() {
 }
 
 export function createDownload(payload) {
-  return apiPost('/api/downloads', payload)
+  return thenRefreshStatus(apiPost('/api/downloads', payload))
 }
 
 export function pauseDownload(taskId) {
@@ -70,11 +78,11 @@ export function resumeDownload(taskId) {
 
 // 立即整理（下载完成后会自动整理；失败时可点这里重试）。返回 { status, message, moved, skipped }
 export function organizeDownload(taskId) {
-  return apiPost(`/api/downloads/${taskId}/organize`)
+  return thenRefreshStatus(apiPost(`/api/downloads/${taskId}/organize`))
 }
 
 export function deleteDownload(taskId, { deleteFiles = false } = {}) {
-  return apiDelete(`/api/downloads/${taskId}`, { delete_files: deleteFiles ? 'true' : 'false' })
+  return thenRefreshStatus(apiDelete(`/api/downloads/${taskId}`, { delete_files: deleteFiles ? 'true' : 'false' }))
 }
 
 // 追番订阅
@@ -83,26 +91,26 @@ export function getSubscriptions() {
 }
 
 export function createSubscription(payload) {
-  return apiPost('/api/subscriptions', payload)
+  return thenRefreshStatus(apiPost('/api/subscriptions', payload))
 }
 
 export function updateSubscription(subId, payload) {
-  return apiPatch(`/api/subscriptions/${subId}`, payload)
+  return thenRefreshStatus(apiPatch(`/api/subscriptions/${subId}`, payload))
 }
 
 export function deleteSubscription(subId) {
-  return apiDelete(`/api/subscriptions/${subId}`)
+  return thenRefreshStatus(apiDelete(`/api/subscriptions/${subId}`))
 }
 
 // 立即检查某个订阅有没有新集（符合规则的会自动推送下载）。返回 { status, message, downloaded, found, matched }
 export function checkSubscription(subId) {
   // 检查要去资源站检索，慢的时候可能超过 30 秒，这里多等一会儿
-  return apiPost(`/api/subscriptions/${subId}/check`, undefined, { timeoutMs: 120_000 })
+  return thenRefreshStatus(apiPost(`/api/subscriptions/${subId}/check`, undefined, { timeoutMs: 120_000 }))
 }
 
 // 立即检查所有开启中的订阅。返回 { checked, downloaded, errors }
 export function checkAllSubscriptions() {
-  return apiPost('/api/subscriptions/check-all', undefined, { timeoutMs: 300_000 })
+  return thenRefreshStatus(apiPost('/api/subscriptions/check-all', undefined, { timeoutMs: 300_000 }))
 }
 
 // 系统配置（qBittorrent 与目录设置）
@@ -111,7 +119,7 @@ export function getAppSettings() {
 }
 
 export function updateAppSettings(payload) {
-  return apiPut('/api/settings', payload)
+  return thenRefreshStatus(apiPut('/api/settings', payload))
 }
 
 export function testQbConnection(payload = {}) {
@@ -132,7 +140,7 @@ export function removeJellyfinLibrary(name) {
 }
 
 export function refreshJellyfin() {
-  return apiPost('/api/jellyfin/refresh')
+  return thenRefreshStatus(apiPost('/api/jellyfin/refresh'))
 }
 
 // 整体状态：下载器/Jellyfin 是否在线、后台任务最近运行、磁盘剩余、待处理事项数量

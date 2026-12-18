@@ -7,6 +7,7 @@ import { isDesktopApp } from './api/client'
 import AuthModal from './components/AuthModal.vue'
 import BackendStatus from './components/BackendStatus.vue'
 import OnboardingModal from './components/OnboardingModal.vue'
+import StatusBanner from './components/StatusBanner.vue'
 import { isOnboarded } from './utils/profiles'
 import { getTheme, setTheme } from './utils/theme'
 
@@ -112,6 +113,8 @@ const themeIcons = {
         </div>
       </div>
     </header>
+
+    <StatusBanner />
 
     <main class="mx-auto max-w-6xl px-4 py-6">
       <RouterView />
