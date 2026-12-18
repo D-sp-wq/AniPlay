@@ -219,7 +219,8 @@ async def sync_task_states(db, rows, torrents) -> None:
             and is_stale(row["created_at"])
         ):
             await db.execute(
-                "UPDATE download_tasks SET status = 'failed', error_message = ? WHERE id = ?",
+                "UPDATE download_tasks SET status = 'failed', error_message = ? "
+                "WHERE id = ? AND status = 'downloading' AND organize_status = 'pending' AND organize_plan IS NULL",
                 (STALE_MESSAGE, row["id"]),
             )
     await db.commit()

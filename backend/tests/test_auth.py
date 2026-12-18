@@ -324,3 +324,16 @@ def test_unknown_domains_and_cross_site_fetches_are_rejected(tmp_path):
     with TestClient(app, base_url="http://192.168.1.100:8001") as client:
         resp = client.post("/api/auth/skip", headers={"Sec-Fetch-Site": "cross-site"})
         assert resp.status_code == 403 and resp.json()["code"] == "bad_origin"
+
+
+def test_allow_listed_origin_may_write_even_when_the_browser_says_cross_site(tmp_path):
+    app, _ = make_app(tmp_path, cors_origins="http://192.168.0.5:5173")
+    with TestClient(app, base_url="http://192.168.1.100:8001") as client:
+        token = setup_token(client)
+        headers = {**bearer(token), "Origin": "http://192.168.0.5:5173", "Sec-Fetch-Site": "cross-site"}
+        assert client.put("/api/settings", json={"auto_organize": False}, headers=headers).status_code == 200
+        bad = {**bearer(token), "Origin": "http://evil.example", "Sec-Fetch-Site": "cross-site"}
+        assert client.put("/api/settings", json={"auto_organize": True}, headers=bad).status_code == 403
+        # 畸形的 Host / Origin 得到 403 而不是 500
+        assert client.get("/api/health", headers={"Host": "[::1"}).status_code == 403
+        assert client.put("/api/settings", json={}, headers={**bearer(token), "Origin": "http://[::1"}).status_code == 403

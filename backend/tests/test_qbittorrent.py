@@ -263,3 +263,14 @@ def test_ssrf_guard_allows_normal_public_hosts():
 
     for url in ("https://mikanani.me/Download/x.torrent", "http://1.1.1.1/a.torrent", "https://share.dmhy.org/a"):
         assert ensure_public_http_url(url) == url
+
+
+@pytest.mark.parametrize(
+    "url",
+    ["http://127。0.0.1:9/x", "http://127.0.0。1/x", "http://127．0.0.1/x", "http://a.localhost。/x", "http://127.0.0.1：80/a", "http://[::1/x"],
+)
+def test_ssrf_guard_blocks_unicode_dots_and_malformed_hosts(url):
+    from app.services.net_safety import UnsafeUrl, ensure_public_http_url
+
+    with pytest.raises(UnsafeUrl):
+        ensure_public_http_url(url)

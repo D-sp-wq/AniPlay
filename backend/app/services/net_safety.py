@@ -31,10 +31,19 @@ def _check_ip(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> None:
 def ensure_public_http_url(url: str) -> str:
     """只放行指向公网的 http(s) 地址，否则抛 UnsafeUrl。返回去掉首尾空格的地址。"""
     url = url.strip()
-    parts = urlsplit(url)
+    try:
+        parts = urlsplit(url)
+        host = parts.hostname or ""
+    except ValueError as exc:
+        raise UnsafeUrl("地址格式不正确") from exc
     if parts.scheme.lower() not in ("http", "https"):
         raise UnsafeUrl("只支持 http / https 开头的种子地址")
-    host = (parts.hostname or "").strip().lower().rstrip(".")  # “localhost.” 和 “localhost” 是同一个地方
+    # 按 HTTP 客户端真正会连接的写法检查：全角/中文句号（127。0.0.1）会被转成普通的点
+    try:
+        host = host.strip().encode("idna").decode("ascii")
+    except UnicodeError as exc:
+        raise UnsafeUrl("地址格式不正确") from exc
+    host = host.lower().rstrip(".")  # “localhost.” 和 “localhost” 是同一个地方
     if not host:
         raise UnsafeUrl("种子地址里没有主机名")
     labels = host.split(".")

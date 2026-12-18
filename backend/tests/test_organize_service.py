@@ -541,3 +541,27 @@ async def test_auto_job_writes_live_progress_back_to_the_database(env):
         conn.execute("UPDATE download_tasks SET created_at = datetime('now', '-10 minutes') WHERE id = ?", (task_id,))
     await organize_service.auto_organize_job(env.app)
     assert row(env, task_id)["status"] == "failed"
+
+
+@pytest.mark.asyncio
+async def test_sync_never_marks_an_already_organized_task_failed(env):
+    from app.services import download_service
+
+    task_id = add_task(env)
+    with sqlite3.connect(env.db) as conn:
+        conn.execute(
+            "UPDATE download_tasks SET created_at = datetime('now','-10 minutes') WHERE id = ?", (task_id,)
+        )
+        snapshot = conn.execute("SELECT * FROM download_tasks WHERE id = ?", (task_id,)).fetchall()
+        conn.row_factory = sqlite3.Row
+        snapshot = conn.execute("SELECT * FROM download_tasks WHERE id = ?", (task_id,)).fetchall()
+        # 快照之后，用户点“整理”把任务整理完了
+        conn.execute("UPDATE download_tasks SET status='organized', organize_status='done' WHERE id = ?", (task_id,))
+    from app.database import connect
+
+    db = await connect(env.db)
+    try:
+        await download_service.sync_task_states(db, snapshot, [])
+    finally:
+        await db.close()
+    assert row(env, task_id)["status"] == "organized"

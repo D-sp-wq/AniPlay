@@ -187,22 +187,22 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     "code": "bad_host",
                 },
             )
-        if request.method in ("POST", "PUT", "PATCH", "DELETE") and request.headers.get("sec-fetch-site") == "cross-site":
-            return JSONResponse(
-                status_code=403,
-                content={"detail": "不允许来自其他网站的请求", "code": "bad_origin"},
-            )
         origin = request.headers.get("origin")
-        if (
-            origin
-            and request.method in ("POST", "PUT", "PATCH", "DELETE")
-            and origin.rstrip("/") not in allowed_origins
-            and urlsplit(origin).netloc != request.headers.get("host", "")
-        ):
-            return JSONResponse(
-                status_code=403,
-                content={"detail": "不允许来自其他网站的请求", "code": "bad_origin"},
+        try:
+            origin_ok = bool(origin) and (
+                origin.rstrip("/") in allowed_origins
+                or urlsplit(origin).netloc == request.headers.get("host", "")
             )
+        except ValueError:
+            origin_ok = False  # 格式不对的 Origin 当作不可信
+        if request.method in ("POST", "PUT", "PATCH", "DELETE") and not origin_ok:
+            # 浏览器会带上 Origin（跨站时必有）；没带 Origin 的是 curl、桌面端这类非浏览器，放行。
+            # 带了但不在白名单里，或浏览器明说是跨站请求，都拒绝
+            if origin or request.headers.get("sec-fetch-site") == "cross-site":
+                return JSONResponse(
+                    status_code=403,
+                    content={"detail": "不允许来自其他网站的请求", "code": "bad_origin"},
+                )
         try:
             return await call_next(request)
         except Exception:  # noqa: BLE001
@@ -290,7 +290,10 @@ _SAFE_HOST_SUFFIXES = (".local", ".lan", ".internal", ".home", ".localdomain", "
 
 def _host_allowed(host_header: str, extra: set[str]) -> bool:
     """Host 头是否是自己人：IP、localhost、内网名、白名单。拒绝其他域名（防域名重绑定）。"""
-    host = urlsplit("//" + host_header).hostname or ""
+    try:
+        host = urlsplit("//" + host_header).hostname or ""
+    except ValueError:
+        return False  # 格式不对的 Host 头（如 "[::1"）
     host = host.lower().rstrip(".")
     if not host or host in extra or host == "localhost":
         return True
