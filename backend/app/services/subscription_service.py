@@ -200,6 +200,7 @@ async def _poll_locked(app: Any, sub_id: int) -> PollOutcome:
                 await push_download(
                     db,
                     app_settings,
+                    http_client=app.state.http_client,
                     raw_title=item.title,
                     target=target,
                     bangumi_id=bangumi_id,

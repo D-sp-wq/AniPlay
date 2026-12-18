@@ -144,3 +144,40 @@ async def test_empty_password_still_reports_login_failure_when_auth_required():
     qb = QBittorrentDownloader("http://qb", password="", transport=httpx.MockTransport(handler))
     with pytest.raises(DownloaderError, match="登录失败"):
         await qb.test_connection()
+
+
+async def test_torrent_file_is_uploaded_instead_of_a_url():
+    """手机上的 qB 不走代理：种子文件由 AniPlay 下载后直接上传，不能再把网址交给 qB。"""
+    seen: dict[str, bytes] = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/v2/auth/login":
+            return httpx.Response(204)
+        seen["body"] = request.content
+        seen["type"] = request.headers["content-type"]
+        return httpx.Response(200, text="Ok.")
+
+    qb = QBittorrentDownloader("http://qb", password="x", transport=httpx.MockTransport(handler))
+    await qb.add_torrent("https://mikan/x.torrent", torrent_file=b"d4:infod4:name1:aee")
+    assert seen["type"].startswith("multipart/form-data")
+    assert b'name="torrents"' in seen["body"] and b"d4:infod4:name1:aee" in seen["body"]
+    assert b'name="urls"' not in seen["body"]
+
+
+async def test_fetch_torrent_file_errors_and_validation():
+    from app.services.download_service import fetch_torrent_file
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/ok":
+            return httpx.Response(200, content=b"d4:infod4:name1:aee")
+        if request.url.path == "/html":
+            return httpx.Response(200, content=b"<html>blocked</html>")
+        if request.url.path == "/slow":
+            raise httpx.ReadTimeout("slow")
+        return httpx.Response(404)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        assert await fetch_torrent_file(client, "http://x/ok") == b"d4:infod4:name1:aee"
+        for path, text in [("/html", "不是有效的种子"), ("/slow", "超时"), ("/missing", "失败")]:
+            with pytest.raises(DownloaderError, match=text):
+                await fetch_torrent_file(client, f"http://x{path}")

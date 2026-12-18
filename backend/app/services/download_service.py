@@ -4,8 +4,9 @@
 """
 
 import aiosqlite
+import httpx
 
-from app.services.downloaders import QBittorrentDownloader
+from app.services.downloaders import DownloaderError, QBittorrentDownloader
 from app.services.settings_store import AppSettingsInternal
 from app.services.sources.base import extract_info_hash
 
@@ -22,10 +23,29 @@ def build_qb(app_settings: AppSettingsInternal) -> QBittorrentDownloader:
     )
 
 
+MAX_TORRENT_BYTES = 5 * 1024 * 1024
+
+
+async def fetch_torrent_file(client: httpx.AsyncClient, url: str) -> bytes:
+    """用 AniPlay 自己的网络（带代理）下载 .torrent 文件。失败抛 DownloaderError。"""
+    try:
+        resp = await client.get(url, timeout=30.0, follow_redirects=True)
+        resp.raise_for_status()
+    except httpx.TimeoutException as exc:
+        raise DownloaderError("下载种子文件超时（资源站可能需要代理，请检查网络设置）") from exc
+    except httpx.HTTPError as exc:
+        raise DownloaderError(f"下载种子文件失败：{exc.__class__.__name__}（资源站可能连不上）") from exc
+    content = resp.content
+    if len(content) > MAX_TORRENT_BYTES or not content.startswith(b"d"):
+        raise DownloaderError("资源站返回的不是有效的种子文件（链接可能已失效）")
+    return content
+
+
 async def push_download(
     db: aiosqlite.Connection,
     app_settings: AppSettingsInternal,
     *,
+    http_client: httpx.AsyncClient | None = None,
     raw_title: str,
     target: str,
     bangumi_id: int | None = None,
@@ -52,10 +72,15 @@ async def push_download(
             if await cursor.fetchone() is not None:
                 raise DuplicateDownload(resolved_hash)
 
+    torrent_file: bytes | None = None
+    if http_client is not None and target.lower().startswith(("http://", "https://")):
+        torrent_file = await fetch_torrent_file(http_client, target)
+
     await build_qb(app_settings).add_torrent(
         target,
         save_path=app_settings.download_dir,
         upload_limit_kbps=app_settings.upload_limit_kbps,
+        torrent_file=torrent_file,
     )
 
     cursor = await db.execute(

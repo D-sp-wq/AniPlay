@@ -1,5 +1,7 @@
 """下载任务管理接口：推送至 qBittorrent、info_hash 去重、进度查询与任务控制。"""
 
+from datetime import datetime, timedelta, timezone
+
 from fastapi import APIRouter, HTTPException, Path, Query, Request
 from pydantic import BaseModel, Field
 
@@ -67,6 +69,18 @@ def _map_qb_state(qb_state: str, progress: float) -> str:
     return "downloading"
 
 
+_STALE_AFTER = timedelta(minutes=3)
+
+
+def _is_stale(created_at: object) -> bool:
+    """任务创建超过几分钟了（数据库里的时间是 UTC）。"""
+    try:
+        created = datetime.strptime(str(created_at), "%Y-%m-%d %H:%M:%S").replace(tzinfo=timezone.utc)
+    except ValueError:
+        return False
+    return datetime.now(timezone.utc) - created > _STALE_AFTER
+
+
 @router.get("", response_model=DownloadListResponse, summary="获取下载任务列表")
 async def list_downloads(request: Request) -> DownloadListResponse:
     db = await connect(request.app.state.settings.db_path)
@@ -101,6 +115,11 @@ async def list_downloads(request: Request) -> DownloadListResponse:
         info_hash = (row["info_hash"] or "").lower() or None
         live = qb_map.get(info_hash) if info_hash else None
         status = _map_qb_state(live.state, live.progress) if live else str(row["status"])
+        error_message = row["error_message"]
+        if live is None and qb_connected and status == "downloading" and _is_stale(row["created_at"]):
+            # qBittorrent 里根本没有这个任务（添加时静默失败），不要永远显示“下载中 0%”
+            status = "failed"
+            error_message = error_message or "qBittorrent 里找不到这个任务，可能添加失败了。请删除后重新下载"
         progress = live.progress if live else float(row["progress"] or 0.0)
         size_bytes = live.size_bytes if live and live.size_bytes > 0 else int(row["size_bytes"] or 0)
         items.append(
@@ -121,7 +140,7 @@ async def list_downloads(request: Request) -> DownloadListResponse:
                 upspeed=live.upspeed if live else 0,
                 qb_state=live.state if live else None,
                 file_path=live.save_path if live and live.save_path else row["file_path"],
-                error_message=row["error_message"],
+                error_message=error_message,
                 created_at=str(row["created_at"]),
                 show_title=row["show_title"],
                 season=row["season"],
@@ -143,6 +162,7 @@ async def create_download(request: Request, body: CreateDownloadRequest) -> Down
             task_id = await push_download(
                 db,
                 app_settings,
+                http_client=request.app.state.http_client,
                 raw_title=body.raw_title,
                 target=body.magnet_or_torrent,
                 bangumi_id=body.bangumi_id,

@@ -50,7 +50,7 @@ class FakeQB:
     async def delete(self, hashes, delete_files=False):
         pass
 
-    async def add_torrent(self, magnet_or_torrent, save_path="", upload_limit_kbps=0):
+    async def add_torrent(self, magnet_or_torrent, save_path="", upload_limit_kbps=0, torrent_file=None):
         if self.down:
             raise DownloaderError("无法连接 qBittorrent")
         if magnet_or_torrent in self.reject:

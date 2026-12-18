@@ -33,7 +33,7 @@ class FakeQB:
             raise DownloaderError("qBittorrent 删除失败")
         self.torrents = [t for t in self.torrents if t.gid != hashes]
 
-    async def add_torrent(self, magnet_or_torrent, save_path="", upload_limit_kbps=0):
+    async def add_torrent(self, magnet_or_torrent, save_path="", upload_limit_kbps=0, torrent_file=None):
         self.events.append(("add", magnet_or_torrent, save_path))
 
 

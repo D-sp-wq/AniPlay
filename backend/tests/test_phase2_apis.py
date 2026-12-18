@@ -79,7 +79,7 @@ def test_downloads_dedup_and_live_merge(tmp_path, monkeypatch):
     added_urls: list[str] = []
     fake_hash = "abcdef1234567890abcdef1234567890abcdef12"
 
-    async def fake_add(self, magnet_or_torrent, save_path="", upload_limit_kbps=0):
+    async def fake_add(self, magnet_or_torrent, save_path="", upload_limit_kbps=0, torrent_file=None):
         added_urls.append(magnet_or_torrent)
 
     async def fake_list(self, category="aniplay"):
@@ -168,3 +168,30 @@ def test_rename_template_setting(tmp_path):
         # 留空表示不修改
         client.put("/api/settings", json={"rename_template": "  "})
         assert client.get("/api/settings").json()["rename_template"] == "{title} S{season}E{episode}"
+
+
+def test_task_missing_from_qb_is_reported_failed_not_stuck_downloading(tmp_path, monkeypatch):
+    """qB 里没有这个任务（添加静默失败）时，几分钟后列表显示失败，而不是永远 0%。"""
+    import sqlite3
+
+    app = main_module.create_app(Settings(data_dir=tmp_path))
+
+    async def no_torrents(self, category="aniplay"):
+        return []
+
+    monkeypatch.setattr(QBittorrentDownloader, "list_torrents", no_torrents)
+    with TestClient(app) as client:
+        db = sqlite3.connect(tmp_path / "aniplay.db")
+        db.execute(
+            "INSERT INTO download_tasks (raw_title, magnet_or_torrent, info_hash, downloader, status, created_at) "
+            "VALUES ('old', 'x', 'a1', 'qbittorrent', 'downloading', datetime('now', '-10 minutes'))"
+        )
+        db.execute(
+            "INSERT INTO download_tasks (raw_title, magnet_or_torrent, info_hash, downloader, status, created_at) "
+            "VALUES ('fresh', 'x', 'b2', 'qbittorrent', 'downloading', datetime('now'))"
+        )
+        db.commit()
+        db.close()
+        items = {i["raw_title"]: i for i in client.get("/api/downloads").json()["items"]}
+        assert items["old"]["status"] == "failed" and "qBittorrent" in items["old"]["error_message"]
+        assert items["fresh"]["status"] == "downloading"

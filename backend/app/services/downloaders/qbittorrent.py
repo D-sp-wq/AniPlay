@@ -90,14 +90,18 @@ class QBittorrentDownloader(BaseDownloader):
         magnet_or_torrent: str,
         save_path: str = "",
         upload_limit_kbps: int = 0,
+        torrent_file: bytes | None = None,
     ) -> None:
+        """推送下载。给了 torrent_file（种子文件内容）就直接上传，qBittorrent 不用自己去下载种子链接
+        （手机上的 qBittorrent 不走代理，连不上 Mikan 这类站点）。"""
         data: dict[str, str] = {
-            "urls": magnet_or_torrent,
             "category": ANIPLAY_CATEGORY,
             # 下载完成即停止做种（PLAN.md 4.5 节）
             "ratioLimit": "0",
             "seedingTimeLimit": "0",
         }
+        if torrent_file is None:
+            data["urls"] = magnet_or_torrent
         if save_path.strip():
             data["savepath"] = save_path.strip()
         if upload_limit_kbps > 0:
@@ -106,7 +110,12 @@ class QBittorrentDownloader(BaseDownloader):
         async with self._client() as client:
             await self._login(client)
             try:
-                resp = await client.post("/api/v2/torrents/add", data=data)
+                files = (
+                    {"torrents": ("aniplay.torrent", torrent_file, "application/x-bittorrent")}
+                    if torrent_file is not None
+                    else None
+                )
+                resp = await client.post("/api/v2/torrents/add", data=data, files=files)
                 resp.raise_for_status()
             except httpx.HTTPError as exc:
                 raise DownloaderError(f"推送种子到 qBittorrent 失败：{exc.__class__.__name__}") from exc
