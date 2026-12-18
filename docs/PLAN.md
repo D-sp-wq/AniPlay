@@ -234,14 +234,18 @@ flowchart TD
   - 命名：`<媒体库>/<番名>/Season 01/<番名> - S01E05.mkv`，同名字幕随视频一起整理；合集会逐集识别，无法识别集数的文件（如片头片尾）跳过并提示。番名优先级：详情页传入 > 订阅标题 > 资源标题解析。
   - **2026-12-18 手机实测通过**（homedroid，qBittorrent v5.3.1）：经 AniPlay 的 `POST /api/downloads` 添加一个本地做好的 2MB 测试种子 → 约 20 秒内自动整理，文件移到 `/media/Anime/<番名>/Season 01/<番名> - S01E01.mkv`，校验和一致，种子已从 qBittorrent 删除，`/media/Downloads` 为空；确认 AniPlay 与 qBittorrent 看到同一个文件系统，不需要路径映射。实测中发现并修复：qBittorrent v5 登录成功返回 204（无内容），旧代码只认 200+`Ok.` 导致误报登录失败。Jellyfin 识别留到 C4。
   - 前提：AniPlay 能直接读写 qBittorrent 报告的文件路径（homedroid 里两者同一个文件系统）。若 qBittorrent 在另一台机器或容器里，需要后续加路径映射。
-- [ ] 在 Jellyfin 中建立「Anime」媒体库指向 `/media/Anime`，整理完成后通知 Jellyfin 刷新（调用 Jellyfin API，或依赖其实时监控）
-- [ ] 按需移除或隐藏 Jellyfin 自动创建的「Downloads」媒体库，避免未整理的文件重复出现
-- [ ] 设置页：qBittorrent 连接、下载目录、媒体库目录、重命名模板、下载时上传限速（可选，默认不限）
+- [x] 在 Jellyfin 中建立「Anime」媒体库指向 `/media/Anime`，整理完成后通知 Jellyfin 刷新（调用 Jellyfin API，或依赖其实时监控）
+  - 2026-12-18 完成（C4）：采用“整理后调用 Jellyfin API 刷新”，不用实时监控（proot 里 inotify 不可靠）；设置页可连接 Jellyfin、一键建库。详见 `docs/TODO.md` C4。
+- [x] 按需移除或隐藏 Jellyfin 自动创建的「Downloads」媒体库，避免未整理的文件重复出现
+  - 2026-12-18 完成：已在用户同意后移除 Downloads 库。
+- [x] 设置页：qBittorrent 连接、下载目录、媒体库目录、重命名模板、下载时上传限速（可选，默认不限）
+  - 2026-12-18 完成（C5）：整理时每次读取最新设置，保存后立即生效。
 
 ### Phase 4：体验打磨与可选扩展
 - [ ] `docs/deploy-homedroid.md` 完善为一步步的部署与升级指南（含 homedroid 设置截图说明）
 - [ ] 设置页提供正式的密码鉴权（替代 Phase 2 的简单访问口令），以及 Tailscale 外网访问说明
-- [ ] 数据库与配置的定期备份（可利用 homedroid 的备份功能或导出到其他设备）
+- [x] 数据库与配置的定期备份（可利用 homedroid 的备份功能或导出到其他设备）
+  - 2026-12-18 完成：数据库每天自动在线备份、升级前自动备份、保留最近 10 份，`POST /api/backup` 可手动备份（见 `docs/deploy-homedroid.md`）。导出到其他设备仍未做。
 - [ ] （可选）aria2 下载器适配器（基于 `aria2p`，对接 homedroid 的 aria2 模块）
 - [ ] （可选）在 Mac / Windows 电脑上独立运行：自带 `aria2c` 二进制管理、`.sh` / `.bat` 启动脚本
 - [ ] （可选）用 rclone 把整理好的番剧备份到 OneDrive / Google Drive

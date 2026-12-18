@@ -1,0 +1,210 @@
+# AniPlay 交接文档
+
+> 写于 2026-12-18。接手的智能体或协作者先读本文，再读 [`AGENTS.md`](../AGENTS.md)、[`docs/PLAN.md`](./PLAN.md)、[`docs/TODO.md`](./TODO.md)。
+> 本文只记"现在是什么状态、怎么操作、接下来做什么"。**不含任何密码或密钥**（也不要往里写）。
+
+---
+
+## 1. 一句话现状
+
+后端功能（浏览番剧 → 检索资源 → 一键下载 → 自动订阅 → 自动整理进 Jellyfin 媒体库）已全部做完，并经过两轮独立审查加固，已部署在手机上正常运行。**接下来的主线是打磨前端体验**，第一步（顶栏状态条）已完成，下一步是"活动"页。
+
+- 分支：`claude/zealous-elbakyan-6d13dc`（工作区 `.claude/worktrees/zealous-elbakyan-6d13dc`），比 `main` 多 21 个提交，**全部在本地，没有推送过 GitHub**。
+- 后端测试：`298 passed`；前端 `npm run build` 通过。
+- 手机上跑的就是这个分支的最新代码（通过 adb 直接装上去，不是从 GitHub 部署）。
+
+## 2. 用户（项目主人）与协作规则
+
+- 说中文，回复也用中文。编程入门，**要清晰、简单、可理解**；讨厌手动步骤（口令、密钥、多步向导），要"一键/开箱即用"，并且"永远不要出 bug"。能自己操作的（adb、浏览器、命令行）就自己做，不要让用户做。
+- 提交信息用 Conventional Commits，结尾加 `Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>`。
+- **不要未经同意推送到 GitHub**：homedroid 每 5 分钟从 `main` 重新部署，推送会立刻改变手机上运行的代码。本地 `origin/main` 引用显示没有分叉，但那可能是没 `git fetch`；推送前先 fetch 并确认合并结果。
+- **不要替用户填写密码、API 密钥、令牌**（Jellyfin 的 API 密钥是用户自己粘贴进设置页的）。
+- **不要点 macOS 的权限弹窗**（例如截屏授权）；**不要再截 Mac 屏幕**，需要看界面用内置浏览器（`mcp__Claude_Browser__*`）看手机上的网页。
+- 删除、重装、改口令这类动作先问。用户已同意过的：移除 Jellyfin 的 Downloads 库、重装 Mac 桌面端、手机改成不设口令。
+- 工程约定见 `AGENTS.md`：只用 `pathlib`；不用硬链接；所有网络请求有超时和异常捕获；新增 Python 依赖要有 musllinux arm64 预编译包；最小化修改；完成一项就勾 `docs/PLAN.md` / `docs/TODO.md`。
+
+## 3. 环境与手机运维手册
+
+### 3.1 设备与地址
+
+| 项 | 值 |
+|---|---|
+| 手机 | Android phone，已 root，adb 设备 `<adb-device-id>`，root 命令用 `su -mm -c '...'` |
+| 手机局域网 IP | `192.168.1.100`（Mac 是 `192.168.1.101`），IP 可能变，建议固定或用 Tailscale |
+| AniPlay | `http://192.168.1.100:8001`（监听 `0.0.0.0`，由手机上 `backend/.env` 里 `ANIPLAY_HOST=0.0.0.0` 决定） |
+| qBittorrent | `:8081`（v5.3.1，**本机免登录**：`bypass_local_auth`，AniPlay 里 qB 密码为空即可） |
+| Jellyfin | `:8096`（v12.3.0） |
+| homedroid 控制台 | `:8800` |
+| Tailscale | 手机设备名 `homedroid`，tailnet 地址 `100.x.x.x`；还没从另一台设备实测过访问 |
+
+手机上没有 `curl`，要测接口就在 Mac 上直接 `curl http://192.168.1.100:8001/...`。
+
+### 3.2 手机上的目录（Alpine 根 `A=/data/data/dev.homedroid/files/alpine`）
+
+- 代码：`$A/srv/aniplay/backend/app`；前端构建产物：`$A/var/lib/aniplay/frontend`
+- 数据库与数据：`$A/var/lib/aniplay/aniplay.db`；备份：`…/backups/`；日志：`…/logs/aniplay.log`
+- 媒体：`$A/media/Anime`（媒体库）、`$A/media/Downloads`（下载目录）
+- homedroid 日志：`/data/data/dev.homedroid/files/logs/`（`deploy-aniplay.log`、`qbittorrent.log` 等）
+- 进程以用户 `<homedroid-uid>` 运行，装完文件要 `chown -R <homedroid-uid>:<homedroid-uid>`
+- 手机上没有 `sqlite3`，要改库用 `chroot $A /usr/bin/python3 -c "..."`
+- 手机上的回滚备份在 `/data/local/tmp/`：`aniplay-backend-backup3..9.tar`（9 是最新一次部署前的代码）、`aniplay.db.backup7`（本轮部署前的数据库）、`qBittorrent.conf.backup`、`deploys.json.backup`
+
+### 3.3 部署配方（后端 + 前端，已重复使用多次）
+
+在仓库根目录执行（`S` 是你自己的临时目录）：
+
+```bash
+# 前端有改动时先构建
+cd frontend && npm run build && cd ..
+
+# 打包（COPYFILE_DISABLE 防止 macOS 带入 ._ 开头的隐藏文件；--exclude 双保险）
+COPYFILE_DISABLE=1 tar -C backend --exclude=__pycache__ --exclude='._*' -cf $S/backend-app.tar app
+COPYFILE_DISABLE=1 tar -C frontend/dist --exclude='._*' -cf $S/frontend-dist.tar .
+adb push $S/backend-app.tar /data/local/tmp/ ; adb push $S/frontend-dist.tar /data/local/tmp/
+
+A=/data/data/dev.homedroid/files/alpine
+adb shell "su -mm -c 'cd $A/srv/aniplay/backend && tar -cf /data/local/tmp/aniplay-backend-backupN.tar app && rm -rf app && tar -xf /data/local/tmp/backend-app.tar && find app -name \"._*\" -delete; rm -rf $A/var/lib/aniplay/frontend && mkdir -p $A/var/lib/aniplay/frontend && tar -xf /data/local/tmp/frontend-dist.tar -C $A/var/lib/aniplay/frontend && chown -R <homedroid-uid>:<homedroid-uid> app $A/var/lib/aniplay && kill \$(pgrep -f \"[p]ython -m app.main\")'"
+# 等约 25 秒，homedroid 会自动重新拉起进程
+curl http://192.168.1.100:8001/api/health      # 应返回 schema_version 6
+```
+
+只改前端时可以跳过后端那几步。注意：
+
+- `pkill -f "python -m app.main"` 会连执行它的 shell 一起杀（退出码 143，属预期）；上面用 `[p]ython` 的写法避免这个问题。
+- 迁移目录里混进 `._*.sql` 以前会让启动失败；现在加载器会忽略隐藏文件，但仍建议用 `COPYFILE_DISABLE=1`。
+- homedroid 的环境变量保存在内存里，改 `deploys.json` **不会生效**；要改配置就写手机上的 `backend/.env`（被 git 忽略，重新部署不会删）。
+
+## 4. 系统怎么工作（速览）
+
+```
+Bangumi(新番/详情) ─┐
+Mikan/DMHY(RSS) ───┼─► FastAPI 后端 ──► qBittorrent(下载) ──► 整理器 ──► /media/Anime ──► Jellyfin
+                   │      │  ▲                                   (改名/移动)    (API 通知刷新)
+APScheduler 定时 ──┘      ▼  │
+                       SQLite   Vue 3 前端(同一个进程托管) / Electron 桌面端(直接打开手机网页)
+```
+
+### 4.1 后端（`backend/app/`）
+
+- `routers/`：`anime`（搜索/详情/`{id}/progress` 追番进度）、`calendar`、`resources`（检索）、`downloads`（列表/创建/暂停/恢复/整理/删除，`delete` 支持 `force`）、`subscriptions`、`settings`、`jellyfin`、`auth`（口令/开放模式）、`events`（`/api/events`、`/api/status`、`POST /api/backup`）、`health`。
+- `services/`：
+  - `download_service.py`：推送下载（先写库再交给 qB，失败回滚）、安全抓取 `.torrent`（SSRF 防护、限 5MB、手动处理最多 3 次重定向）、`sync_task_states`（把 qB 进度写回数据库）。
+  - `organizer.py`（纯文件操作）/ `organize_service.py`（流程编排）：先生成"整理清单"并**落库**（`organize_plan`），再删种子、再移动；中途崩溃由定时任务按清单接着做完；按 qB 的文件列表整理，不会误搬下载目录里别的文件。
+  - `subscription_rules.py` / `subscription_service.py`：规则过滤、去重（`subscription_seen`）、定时轮询、追完自动暂停。
+  - `parser.py`：字幕组标题解析（`season_explicit` 区分"明确写了季度"）。
+  - `sources/`：Mikan、DMHY；`net_safety.py`：SSRF 防护；`events.py`：活动记录；`backup.py`：数据库备份；`jellyfin.py`、`settings_store.py`、`auth.py`。
+- 数据库迁移 `migrations/001…006`：`005` 加整理清单与备注，`006` 加 `events` 表。迁移由 `database.py` 在单事务里执行，脚本里不能写 `BEGIN/COMMIT`。
+- 定时任务（`main.py`）：整理检查（默认 30 秒）、订阅轮询（默认 30 分钟，启动 1 分钟后先跑一次）、备份检查（每 6 小时看一眼，超 20 小时没备份才备份）。三者都设了 `misfire_grace_time=None`（手机休眠醒来会补跑）。
+- 安全机制（都有测试）：
+  - `/api` 的 Host 白名单（IP、`localhost`、无点内网名、`.local/.lan/.ts.net` 等；额外域名用 `ANIPLAY_ALLOWED_HOSTS`）。
+  - 写请求的跨站拦截：`Origin` 必须同源或在 `ANIPLAY_CORS_ORIGINS` 白名单里，`Sec-Fetch-Site: cross-site` 也拒绝。
+  - 换 qB/Jellyfin 地址不重填密码会清掉旧密码；`test-qb` 只在地址未变时复用已保存密码。
+  - 目录设置必须是安全绝对路径；种子地址只放行公网 http(s)（含 Unicode 句号、`127.1`、IPv6 映射等写法）。
+- 统一错误格式：所有错误都是 `{"detail": "中文说明", "code": "..."}`；校验错误 `code=validation_error` 并带 `errors`；未预料的异常返回 500 JSON 且带跨域头。时间统一为 `YYYY-MM-DDTHH:MM:SSZ`。
+- 配置（环境变量，前缀 `ANIPLAY_`）：`HOST`、`PORT`、`DATA_DIR`、`PROXY`、`PASSCODE`、`CORS_ORIGINS`、`ALLOWED_HOSTS`、`SCHEDULER_ENABLED`、`ORGANIZE_INTERVAL_SECONDS`、`POLL_INTERVAL_MINUTES` 等，见 `app/config.py`。配置错误启动时只提示哪一项不对，不回显值。
+
+### 4.2 前端（`frontend/src/`）
+
+- `App.vue`（顶栏 + `StatusBanner` + 路由出口）、`views/`（Home/Search/AnimeDetail/Subscriptions/Downloads/Settings）、`components/`（`StatusBanner.vue`、`BackendStatus.vue` 状态圆点与面板、`AuthModal.vue`、`PasscodeSettings.vue`、`OnboardingModal.vue` 等）。
+- `api/client.js`：统一请求/超时/错误；`api/index.js`：所有接口函数（改变状态的操作会触发 `aniplay:status-changed` 让状态条立刻刷新）；`utils/status.js`：共享的 `/api/status` 轮询（30 秒，页面在后台时暂停）与"问题清单"计算。
+- 设置页：页面由后端提供时（`http(s)` 协议）只显示"已连接到 AniPlay 服务 <地址>"，不再显示旧的"服务器档案"；`file://` 老模式保留原界面。
+- 路由用 Hash 模式。前端由后端进程直接托管，**手机上不需要 Node.js**。
+
+### 4.3 桌面端（`desktop/`，Electron）
+
+- 读 `~/Library/Application Support/aniplay-desktop/config.json` 的 `serverUrl`（已写成 `http://192.168.1.100:8001`）。有 `serverUrl` 时不启动内置后端，直接 `loadURL` 手机网页，连不上时显示等待页每 3 秒重试。
+- `package.json` 的 `build.mac.extendInfo` 声明了 `NSLocalNetworkUsageDescription`（否则 macOS 会拦局域网访问）。重新打包后需 `codesign --force --deep -s -` 做 ad-hoc 签名。
+- 因为页面来自手机，**前端改动只需重新部署手机上的 `frontend/`，桌面端不用重装**。
+- 构建：`cd desktop && npm run build:frontend && uv run --directory ../backend --with-requirements requirements-dev.txt python build_server.py && npx electron-builder --mac`。
+
+### 4.4 当前认证状态（重要）
+
+手机上的 AniPlay 处于**开放模式**（`auth_open_mode`，用户选择"不设口令"，旧口令哈希已删）。局域网内谁都能访问。**要通过 Tailscale 对外访问前，必须先在设置页设置口令。**
+
+## 5. 本轮（审计加固 + 状态条）完成了什么
+
+按提交（新 → 旧）：
+
+| 提交 | 内容 |
+|---|---|
+| `e8df37a` | 顶栏状态条：问题提醒条 + 状态圆点面板 |
+| `1c9260a` | 设置页不再显示过期的"本机一体 127.0.0.1:8000"档案 |
+| `9241bcf` | 第二轮审查修复：Unicode 句号绕过 SSRF、白名单来源被 `Sec-Fetch-Site` 误拦、畸形 Host/Origin、状态同步误标 |
+| `c1aba54` | 第一轮审查修复：SSRF 写法绕过、Host 白名单、换地址清密码、字幕冲突、整理清单死锁、状态写回数据库、事件去重、合集正则 |
+| `734dcd7` | 数据库自动备份、日志轮换、迁移容错、`busy_timeout`、配置错误提示 |
+| `bb60284` | `/api/status`、`/api/events`、`/api/anime/{id}/progress`、统一错误格式、ISO 时间 |
+| `cdc7ae0` | 解析器与订阅修复（x265-10bit、S02E05、季度规则、非 RSS、集数偏移、追完暂停） |
+| `d7dd59a` | 下载→整理崩溃安全（整理清单落库等） |
+| `46d8713` | 安全加固（SSRF、跨站、密码外泄、目录校验） |
+| `8204a22` | 改为上传 `.torrent` 文件给 qB（手机上的 qB 没有代理，原来直接给 URL 会静默失败） |
+
+更早：零配置（开放模式、qB 免登录、桌面端预配置）、C1–C5（自动整理、订阅规则、定时轮询、Jellyfin 联动、可编辑重命名模板）、B1（访问口令）。
+
+**已在手机上真机验证过的**：部署后数据库升到版本 6 且升级前自动备份；qB 与 Jellyfin 状态读取正常；两个订阅检索正常；陌生 Host 返回 403；`127.1`、`127。0.0.1` 这类地址被拒；任务 5（《学生会也有洞！》S01E10）完整走通"下载 → 自动整理到 `/media/Anime/学生会也有洞！/Season 01/`"。
+
+## 6. 待办（全部）
+
+### 6.1 前端体验打磨（主线，按这个顺序）
+
+设计预览已给用户看过（四个页面示意）。**用户尚未对版式提出修改意见**。
+
+1. ~~顶栏状态条~~（已完成）。
+2. **"活动"页**：顶栏加入口 `/activity`；调用 `getEvents`（已封装）；按时间倒序，筛选"全部/出错/需要注意"；每条有图标、原因、相对时间，点击跳到对应番或下载任务；支持"加载更多"（`before_id`）。
+3. **番剧详情页"我追到哪了"**：调用 `getAnimeProgress`（已封装）；顶部显示订阅状态、已下载 N/总集数、上次检查结果、"立即检查/暂停追番"；每集一个小卡（已入库 / 下载中带进度 / 整理失败 / 尚未播出）。注意 `progress` 接口现在读到的是后台任务每 30 秒同步的进度。
+4. **下载页**：失败任务红框，显示中文原因（`organize_error`、`error_message`）和补充说明（`organize_note`：跳过的文件、Jellyfin 通知失败）；按钮：重试整理、删除记录；整理到一半被打断的任务，普通删除会返回 409，需提示"强制删除"（`DELETE ...?force=true`）。"打开所在位置"手机上无意义，**倾向先不做**。
+5. **追番页**：检查失败/追完自动暂停的文案；订阅第 2 季及以后且标题没写季度时，提示去设置"集数偏移"；检查耗时较长时的等待状态（超时已放宽到 120 秒/300 秒）。
+6. **首页日历卡片**：已订阅的番标"追到 10 / 12"，有失败集数标"需处理"。需要一次拿到所有订阅进度，**可能要加一个批量接口**（现在只有单部番的 `progress`），先别一部部循环请求。
+7. **设置页整理**：连接 Jellyfin / qB 的成功与失败反馈；改地址后提示"需要重新填密码/密钥"（后端已会清掉旧密码）；改目录的保存失败提示。
+8. **通用**：统一的加载中、空状态、出错样式；iPad/手机排版检查（触控按钮大小、横竖屏）；深色模式检查。
+9. **清理旧代码**：前端里已经用不上的"服务器档案"和新手引导逻辑（只保留 `file://` 老模式需要的）。
+
+做前端时的原则：用户要的是**零配置、少操作、出问题时说清楚原因和下一步**；文案用中文，不用术语；失败要告诉用户"文件有没有丢"。
+
+### 6.2 真机还没验证的项
+
+- 让订阅**真正自动下载一集新番**（目前只分段验证：检索 → 规则 → 推送 → 整理）。
+- 确认 Jellyfin 里**已能看到《学生会也有洞！》S01E10**。
+- 真机上验证 qB 断线时状态条红色提示出现/消失（目前只用模拟数据验证过；做法：在 homedroid 页面暂停 qBittorrent 再恢复）。
+
+### 6.3 手机运维（`docs/TODO.md` A 组；要等用户有空配合再做，不要主动开始）
+
+- **A1** 再重启两次，确认 `/media` 挂载数不增长。
+- **A2** Mac Finder 挂 `smb://192.168.1.100` 的单个 `Media` 盘。
+- **A3** Tailscale：从另一台设备在外网实测访问；决定对外访问方式；**对外前先设置口令**（见 4.4）。Tailscale 的 `.ts.net` 域名已在 Host 白名单里。
+- **A4** 更换 Samba 密码且不写进仓库。
+- Jellyfin 管理员密码目前是之前重置的临时密码，需要用户自己改掉。
+
+### 6.4 文档与仓库
+
+- `docs/PLAN.md` 里"Jellyfin 联动"和"设置页"两项仍是未勾状态，实际已完成（C4/C5），需要勾上并补一句说明；`docs/TODO.md` 顶部基线数字（"76 项"）已过期，应改为 298。
+- **D1** 补完手机冒烟测试剩余项（Tailscale 远程访问、整理后 Jellyfin 识别）并写进 `docs/deploy-homedroid.md`。
+- **D2** `THIRD_PARTY_NOTICES.md` 与 AutoBangumi 借鉴核对（有借用就列来源与许可证，没借用就在 PLAN 里写明）。
+- **推送 GitHub**：需用户同意；先 `git fetch` 确认 `origin/main` 是否真有新提交（早先有一条 CHANGELOG 提交在另一个工作区），合并后再推；推送后 homedroid 会在 5 分钟内自动重新部署，之后要重新确认 `backend/.env` 与手机上的监听地址仍然正常。
+- 推送后若新建 PR，按 `ccd_pr` 流程绑定。
+
+### 6.5 刻意推后（影响小，有需要再做）
+
+登录令牌过期；依赖版本锁定；重新订阅时继承历史；Docker 相关文件；正式的密码鉴权（替代简单口令）；aria2 下载器；rclone 备份；电脑独立运行。
+
+## 7. 已知限制与陷阱
+
+- 订阅第 2 季及以后、而字幕组标题**没写第几季**时，规则会拒收并提示设置"集数偏移"（这是有意的取舍）。订阅第 1 季不受影响。
+- 开放模式下 `/setup` 能被任何人调用来设置口令（已接受并在文档中说明）。
+- 后台同步只对 `organize_status='pending'` 的任务写回 qB 状态；已整理、整理失败的任务状态不再被覆盖。
+- qB 的 `category` 过滤是 `aniplay`：不是 AniPlay 添加的种子不会被管理。
+- 整理依赖 AniPlay 与 qB **共享同一个文件系统路径**（homedroid 里是这样）；若 qB 将来换到别的机器，需要加路径映射。
+- 手机上 proot 没有真正的硬链接，代码里不要用；跨文件系统移动靠"复制校验后删除"。
+- `feedparser` 在线程里解析；DNS 污染可能让资源站解析成怪地址，所以 SSRF 防护**故意不做 DNS 解析**，只检查地址字面量和常见内网写法。
+- 想看界面效果用内置浏览器打开 `http://192.168.1.100:8001/#/`；改 `window.fetch` 可以模拟各种后端状态（状态条就是这样验证的）。
+
+## 8. 验证命令
+
+```bash
+cd backend && uv run --with-requirements requirements-dev.txt pytest -q    # 应为 298 passed
+cd frontend && npm run build                                                # 应无报错
+curl http://192.168.1.100:8001/api/health                                    # schema_version 6
+curl http://192.168.1.100:8001/api/status                                    # qB/Jellyfin/磁盘/备份
+```
+
+- 含中文的 Python 脚本要用 `PYTHONUTF8=1 python3 -I -` 并指定 `encoding='utf-8'`；macOS 的 `sed -i` 需要 `-i ''`。
+- 工作流（`Workflow`）已用于两轮独立审查：先让多个审查员各查一个维度，再让验证员尝试推翻。改动较大后建议再做一次。
