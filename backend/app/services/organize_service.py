@@ -136,7 +136,13 @@ async def _organize_task_locked(app: Any, task_id: int) -> OrganizeOutcome:
         # 2. 先生成计划：不合格就在这里停下，种子和文件都原封不动
         try:
             plan = await asyncio.to_thread(
-                build_plan, source, media_dir, show_title, season, row["episode"]
+                build_plan,
+                source,
+                media_dir,
+                show_title,
+                season,
+                row["episode"],
+                app_settings.rename_template,
             )
         except OrganizeError as exc:
             return await _fail(db, task_id, str(exc), finished=finished, live=live)

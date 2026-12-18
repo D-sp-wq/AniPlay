@@ -4,7 +4,9 @@
 """
 
 import aiosqlite
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
+
+from app.services.organizer import DEFAULT_NAME_TEMPLATE, validate_name_template
 
 DEFAULTS: dict[str, str] = {
     "qb_url": "http://127.0.0.1:8081",
@@ -14,6 +16,7 @@ DEFAULTS: dict[str, str] = {
     "media_dir": "/media/Anime",
     "upload_limit_kbps": "0",
     "auto_organize": "true",
+    "rename_template": DEFAULT_NAME_TEMPLATE,
     "jellyfin_url": "http://127.0.0.1:8096",
     "jellyfin_api_key": "",
 }
@@ -27,6 +30,7 @@ class AppSettingsInternal(BaseModel):
     media_dir: str = "/media/Anime"
     upload_limit_kbps: int = 0
     auto_organize: bool = True  # 下载完成后自动整理到媒体库
+    rename_template: str = DEFAULT_NAME_TEMPLATE
     jellyfin_url: str = "http://127.0.0.1:8096"
     jellyfin_api_key: str = ""  # 留空表示不联动 Jellyfin
 
@@ -39,6 +43,7 @@ class AppSettingsPublic(BaseModel):
     media_dir: str
     upload_limit_kbps: int
     auto_organize: bool
+    rename_template: str
     jellyfin_url: str
     jellyfin_api_key_set: bool
 
@@ -52,9 +57,24 @@ class AppSettingsUpdate(BaseModel):
     media_dir: str | None = None
     upload_limit_kbps: int | None = Field(default=None, ge=0, le=1_000_000)
     auto_organize: bool | None = None
+    rename_template: str | None = None
     jellyfin_url: str | None = None
     jellyfin_api_key: str | None = None
     clear_jellyfin_api_key: bool = False
+
+    @field_validator("rename_template")
+    @classmethod
+    def _check_template(cls, value: str | None) -> str | None:
+        if value is None or value.strip() == "":
+            return None  # 留空表示不修改
+        return validate_name_template(value)
+
+
+def _stored_template(value: str) -> str:
+    try:
+        return validate_name_template(value)
+    except ValueError:
+        return DEFAULT_NAME_TEMPLATE
 
 
 async def read_app_settings(db: aiosqlite.Connection) -> AppSettingsInternal:
@@ -80,6 +100,7 @@ async def read_app_settings(db: aiosqlite.Connection) -> AppSettingsInternal:
         media_dir=values["media_dir"].strip() or DEFAULTS["media_dir"],
         upload_limit_kbps=upload_limit,
         auto_organize=values["auto_organize"].strip().lower() not in ("false", "0", "no", "off"),
+        rename_template=_stored_template(values["rename_template"]),
         jellyfin_url=values["jellyfin_url"].strip().rstrip("/") or DEFAULTS["jellyfin_url"],
         jellyfin_api_key=values["jellyfin_api_key"].strip(),
     )
@@ -94,6 +115,7 @@ def to_public_settings(internal: AppSettingsInternal) -> AppSettingsPublic:
         media_dir=internal.media_dir,
         upload_limit_kbps=internal.upload_limit_kbps,
         auto_organize=internal.auto_organize,
+        rename_template=internal.rename_template,
         jellyfin_url=internal.jellyfin_url,
         jellyfin_api_key_set=bool(internal.jellyfin_api_key),
     )
@@ -130,6 +152,8 @@ async def update_app_settings(
         updates["upload_limit_kbps"] = str(payload.upload_limit_kbps)
     if payload.auto_organize is not None:
         updates["auto_organize"] = "true" if payload.auto_organize else "false"
+    if payload.rename_template is not None:
+        updates["rename_template"] = payload.rename_template
 
     if payload.jellyfin_url is not None:
         cleaned = payload.jellyfin_url.strip().rstrip("/")

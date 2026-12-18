@@ -16,6 +16,7 @@ import errno
 import os
 import re
 import shutil
+import string
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -82,12 +83,48 @@ def _check_not_overlapping(source: Path, media_dir: Path) -> None:
         raise OrganizeError("这些文件已经在媒体库目录里了，不需要整理")
 
 
+DEFAULT_NAME_TEMPLATE = "{title} - S{season}E{episode}"
+_TEMPLATE_FIELDS = {"title", "season", "episode"}
+
+
+def validate_name_template(template: str) -> str:
+    """检查重命名模板，合格返回去掉首尾空格的模板，否则抛 ValueError（给设置页显示）。
+
+    可用占位符：{title} 番名、{season} 季数（两位，如 01）、{episode} 集数（两位，如 05）。
+    Jellyfin 靠文件名里的季和集识别剧集，所以 {season} 和 {episode} 必须都有。
+    """
+    template = template.strip()
+    try:
+        names = {name for _, name, _, _ in string.Formatter().parse(template) if name is not None}
+    except ValueError as exc:
+        raise ValueError(f"模板里的大括号不成对：{exc}") from exc
+    unknown = names - _TEMPLATE_FIELDS
+    if unknown:
+        raise ValueError(f"模板里有不认识的占位符：{{{sorted(unknown)[0]}}}，只能用 {{title}} {{season}} {{episode}}")
+    if "season" not in names or "episode" not in names:
+        raise ValueError("模板里必须同时包含 {season} 和 {episode}，否则 Jellyfin 认不出第几季第几集")
+    if re.search(r"[\\/]", template.replace("{", "").replace("}", "")):
+        raise ValueError("模板里不能有 / 或 \\，它只决定文件名，目录结构是固定的")
+    return template
+
+
+def render_name(template: str, title: str, season: int, episode: int) -> str:
+    """按模板生成不带扩展名的文件名。模板不合格时退回默认模板，保证整理不会因此失败。"""
+    try:
+        template = validate_name_template(template)
+    except ValueError:
+        template = DEFAULT_NAME_TEMPLATE
+    name = template.format(title=title, season=f"{season:02d}", episode=f"{episode:02d}")
+    return sanitize_name(name, fallback=f"{title} - S{season:02d}E{episode:02d}")
+
+
 def build_plan(
     source: Path,
     media_dir: Path,
     show_title: str,
     season: int,
     task_episode: str | None = None,
+    name_template: str = DEFAULT_NAME_TEMPLATE,
 ) -> Plan:
     """根据下载内容生成整理计划。有任何问题抛 OrganizeError，此时还没有动任何文件。"""
     if not source.exists():
@@ -117,7 +154,8 @@ def build_plan(
             plan.skipped.append(f"{video.name}：无法识别集数，已跳过")
             continue
 
-        dst = season_dir / f"{title_dir} - S{season:02d}E{episode:02d}{video.suffix.lower()}"
+        file_stem = render_name(name_template, title_dir, season, episode)
+        dst = season_dir / f"{file_stem}{video.suffix.lower()}"
         if dst in used_destinations:
             raise OrganizeError(
                 f"有两个文件都是第 {episode} 集（{used_destinations[dst].name} 和 {video.name}），"

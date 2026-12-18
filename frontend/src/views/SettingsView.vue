@@ -48,6 +48,7 @@ const appForm = ref({
   media_dir: '/media/Anime',
   upload_limit_kbps: 0,
   auto_organize: true,
+  rename_template: '{title} - S{season}E{episode}',
   jellyfin_url: 'http://127.0.0.1:8096',
   jellyfin_api_key: '',
 })
@@ -65,6 +66,13 @@ const savingAppSettings = ref(false)
 const appSaved = ref(false)
 const testingQb = ref(false)
 const qbTestResult = ref(null)
+
+// 重命名模板的预览：用示例番名和第 5 集套一遍，和后端规则一致
+const templatePreview = computed(() => {
+  const t = appForm.value.rename_template.trim()
+  if (!t.includes('{season}') || !t.includes('{episode}')) return null
+  return t.replaceAll('{title}', '葬送的芙莉莲').replaceAll('{season}', '02').replaceAll('{episode}', '05') + '.mkv'
+})
 
 const effectiveUrl = computed(() => {
   const input = serverUrlInput.value.trim().replace(/\/+$/, '')
@@ -126,6 +134,7 @@ async function loadBackendSettings() {
     appForm.value.media_dir = s.media_dir
     appForm.value.upload_limit_kbps = s.upload_limit_kbps
     appForm.value.auto_organize = s.auto_organize
+    appForm.value.rename_template = s.rename_template
     appForm.value.jellyfin_url = s.jellyfin_url
     appForm.value.jellyfin_api_key = ''
     qbPasswordSet.value = s.qb_password_set
@@ -193,6 +202,7 @@ async function handleSaveAppSettings() {
       media_dir: appForm.value.media_dir,
       upload_limit_kbps: Number(appForm.value.upload_limit_kbps) || 0,
       auto_organize: Boolean(appForm.value.auto_organize),
+      rename_template: appForm.value.rename_template,
       jellyfin_url: appForm.value.jellyfin_url,
     }
     if (appForm.value.qb_password) {
@@ -606,6 +616,24 @@ onBeforeUnmount(() => {
               </span>
             </span>
           </label>
+
+          <label class="space-y-1 sm:col-span-2">
+            <span class="text-xs font-medium text-slate-700 dark:text-slate-300">整理后的文件名模板</span>
+            <input
+              v-model="appForm.rename_template"
+              type="text"
+              class="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 font-mono text-sm dark:border-slate-700 dark:bg-slate-950"
+            />
+            <span class="block text-xs text-slate-500 dark:text-slate-400">
+              可用 {title} 番名、{season} 季（两位）、{episode} 集（两位），必须同时含 {season} 和 {episode}，Jellyfin 靠它们认集数。
+              <span v-if="templatePreview">效果：<span class="font-mono">{{ templatePreview }}</span></span>
+              <span v-else class="text-rose-600 dark:text-rose-400">模板里缺少 {season} 或 {episode}，保存会被拒绝。</span>
+            </span>
+          </label>
+
+          <p class="text-xs text-slate-500 dark:text-slate-400 sm:col-span-2">
+            保存后立即生效，不需要重启；已经整理好的文件不会被改名，只影响之后整理的。
+          </p>
 
           <label class="space-y-1">
             <span class="text-xs font-medium text-slate-700 dark:text-slate-300">Jellyfin 地址</span>

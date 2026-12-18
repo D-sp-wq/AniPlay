@@ -152,3 +152,19 @@ def test_downloads_dedup_and_live_merge(tmp_path, monkeypatch):
         assert client.post(f"/api/downloads/{task['id']}/resume").status_code == 200
         assert client.delete(f"/api/downloads/{task['id']}").status_code == 200
         assert client.get("/api/downloads").json()["items"] == []
+
+
+def test_rename_template_setting(tmp_path):
+    app = main_module.create_app(Settings(data_dir=tmp_path))
+    with TestClient(app) as client:
+        assert client.get("/api/settings").json()["rename_template"] == "{title} - S{season}E{episode}"
+        ok = client.put("/api/settings", json={"rename_template": "{title} S{season}E{episode}"})
+        assert ok.status_code == 200
+        assert ok.json()["rename_template"] == "{title} S{season}E{episode}"
+        # 不合格的模板被拒绝，原设置不变
+        bad = client.put("/api/settings", json={"rename_template": "{title}"})
+        assert bad.status_code == 422
+        assert client.get("/api/settings").json()["rename_template"] == "{title} S{season}E{episode}"
+        # 留空表示不修改
+        client.put("/api/settings", json={"rename_template": "  "})
+        assert client.get("/api/settings").json()["rename_template"] == "{title} S{season}E{episode}"

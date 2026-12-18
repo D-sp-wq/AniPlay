@@ -234,3 +234,28 @@ def test_cross_filesystem_copy_with_wrong_size_keeps_original(tmp_path, monkeypa
     assert src.read_bytes() == b"video-bytes"  # 原文件还在
     assert not dst.exists()
     assert not list(dst.parent.glob("*.aniplay-part"))  # 临时文件已清理
+
+
+# ---- 重命名模板（C5） ----
+
+
+def test_custom_template_changes_file_name(tmp_path):
+    src = tmp_path / "dl" / "[G] Show - 07.mkv"
+    src.parent.mkdir()
+    src.write_bytes(b"x")
+    plan = build_plan(src, tmp_path / "media", "Show", 2, name_template="{title} S{season}E{episode}")
+    assert plan.moves[0].dst.name == "Show S02E07.mkv"
+
+
+def test_template_validation():
+    from app.services.organizer import render_name, validate_name_template
+
+    assert validate_name_template(" {title} - S{season}E{episode} ") == "{title} - S{season}E{episode}"
+    for bad in ["{title}", "{title} {episode}", "{title} {season}{episode}{foo}", "{title/x} {season}{episode}", "{season}{episode", "a/{season}{episode}"]:
+        try:
+            validate_name_template(bad)
+        except ValueError:
+            continue
+        raise AssertionError(f"should reject {bad!r}")
+    # 存进库里的坏模板不会让整理失败，退回默认命名
+    assert render_name("garbage", "Show", 1, 5) == "Show - S01E05"
