@@ -40,7 +40,8 @@ const selectedSubgroup = ref('')
 const selectedResolution = ref('')
 
 // 单条资源下载状态：key 为 info_hash 或 title
-const downloadStates = ref({}) // { [key]: { status: 'loading'|'done'|'dup'|'error', message: '' } }
+const downloadStates = ref({}) // { [key]: { status: 'loading'|'done'|'dup'|'error', label: '' } }
+const downloadError = ref('')
 const copiedKey = ref('')
 
 async function loadSubscriptionState(bangumiId) {
@@ -57,6 +58,7 @@ async function runResourceSearch() {
   if (!q) return
   resourceLoading.value = true
   resourceError.value = ''
+  downloadError.value = ''
   resourceWarnings.value = []
   try {
     const res = await searchResources(q, { source: resourceSource.value, limit: 50 })
@@ -144,9 +146,10 @@ async function pushDownload(item) {
   const target = item.magnet || item.torrent_url
   if (!target) return
 
+  downloadError.value = ''
   downloadStates.value = {
     ...downloadStates.value,
-    [key]: { status: 'loading', message: '推送中…' },
+    [key]: { status: 'loading', label: '推送中…' },
   }
   try {
     await createDownload({
@@ -159,15 +162,18 @@ async function pushDownload(item) {
     })
     downloadStates.value = {
       ...downloadStates.value,
-      [key]: { status: 'done', message: '已推送' },
+      [key]: { status: 'done', label: '✓ 已推送' },
     }
   } catch (e) {
     const isDup = e.status === 409
+    if (!isDup) {
+      downloadError.value = e.message
+    }
     downloadStates.value = {
       ...downloadStates.value,
       [key]: {
         status: isDup ? 'dup' : 'error',
-        message: isDup ? '已在队列中' : e.message,
+        label: isDup ? '已在队列' : '重试',
       },
     }
   }
@@ -458,6 +464,27 @@ watch(
           {{ resourceWarnings.join('；') }}
         </div>
 
+        <!-- 推送下载失败提示条（避免长报错撑爆按钮） -->
+        <div
+          v-if="downloadError"
+          class="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs text-rose-700 dark:border-rose-900/60 dark:bg-rose-950/40 dark:text-rose-300"
+        >
+          <span>下载推送失败：{{ downloadError }}</span>
+          <div class="flex items-center gap-3">
+            <RouterLink to="/settings" class="font-semibold underline underline-offset-2">
+              前往设置配置下载器 →
+            </RouterLink>
+            <button
+              type="button"
+              aria-label="关闭错误提示"
+              class="font-medium hover:opacity-75"
+              @click="downloadError = ''"
+            >
+              ✕
+            </button>
+          </div>
+        </div>
+
         <!-- 字幕组与分辨率快速筛选 -->
         <div v-if="allSubgroups.length > 0 || allResolutions.length > 0" class="flex flex-wrap items-center gap-2">
           <button
@@ -599,15 +626,16 @@ watch(
               <button
                 type="button"
                 :disabled="downloadStates[resourceKey(item)]?.status === 'loading'"
-                class="rounded-lg px-3 py-1.5 text-xs font-medium text-white transition disabled:opacity-60"
+                class="shrink-0 whitespace-nowrap rounded-lg px-3 py-1.5 text-xs font-medium text-white transition disabled:opacity-60"
                 :class="{
-                  'bg-indigo-600 hover:bg-indigo-500': !downloadStates[resourceKey(item)] || downloadStates[resourceKey(item)]?.status === 'loading' || downloadStates[resourceKey(item)]?.status === 'error',
+                  'bg-indigo-600 hover:bg-indigo-500': !downloadStates[resourceKey(item)] || downloadStates[resourceKey(item)]?.status === 'loading',
+                  'bg-rose-600 hover:bg-rose-500': downloadStates[resourceKey(item)]?.status === 'error',
                   'bg-emerald-600': downloadStates[resourceKey(item)]?.status === 'done',
                   'bg-slate-500': downloadStates[resourceKey(item)]?.status === 'dup',
                 }"
                 @click="pushDownload(item)"
               >
-                {{ downloadStates[resourceKey(item)]?.message || '一键下载' }}
+                {{ downloadStates[resourceKey(item)]?.label || '一键下载' }}
               </button>
             </div>
           </li>
