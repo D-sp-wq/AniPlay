@@ -99,3 +99,84 @@ def test_resources_search_dmhy_only(tmp_path, monkeypatch):
     assert item["magnet"].startswith("magnet:?xt=urn:btih:")
     assert item["parsed"]["codec"] == "HEVC"
     assert item["size"] == "500.0 MB"
+
+
+def test_resources_search_is_cached_briefly(tmp_path, monkeypatch):
+    calls = {"dmhy": 0}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls["dmhy"] += 1
+        return httpx.Response(200, text=DMHY_RSS)
+
+    monkeypatch.setattr(
+        main_module,
+        "create_http_client",
+        lambda settings: httpx.AsyncClient(transport=httpx.MockTransport(handler)),
+    )
+    app = main_module.create_app(Settings(data_dir=tmp_path))
+    params = {"q": "芙莉莲", "source": "dmhy"}
+    with TestClient(app) as client:
+        first = client.get("/api/resources/search", params=params)
+        second = client.get("/api/resources/search", params=params)
+        assert calls["dmhy"] == 1  # 第二次直接用缓存
+        assert second.json() == first.json()
+
+        client.get("/api/resources/search", params={**params, "refresh": "true"})
+        assert calls["dmhy"] == 2  # 手动刷新跳过缓存
+
+
+def test_resources_search_does_not_cache_partial_failure(tmp_path, monkeypatch):
+    calls = {"n": 0}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls["n"] += 1
+        raise httpx.ConnectTimeout("dmhy timeout")
+
+    monkeypatch.setattr(
+        main_module,
+        "create_http_client",
+        lambda settings: httpx.AsyncClient(transport=httpx.MockTransport(handler)),
+    )
+    app = main_module.create_app(Settings(data_dir=tmp_path))
+    with TestClient(app) as client:
+        client.get("/api/resources/search", params={"q": "芙莉莲", "source": "dmhy"})
+        client.get("/api/resources/search", params={"q": "芙莉莲", "source": "dmhy"})
+    assert calls["n"] >= 2  # 出错的结果不缓存，下次重新查
+
+
+def test_search_resources_dedupes_same_torrent_across_sites():
+    import asyncio
+
+    from app.services import sources
+    from app.services.sources.base import ResourceItem
+    from app.services.parser import parse_title
+
+    title = "[ANi] 葬送的芙莉莲 - 28 [1080P][Baha][CHT].mp4"
+    mikan = ResourceItem(source="mikan", title=title, torrent_url="https://x/a.torrent", info_hash="a" * 40, size=None, parsed=parse_title(title))
+    dmhy = ResourceItem(source="dmhy", title=title, magnet="magnet:?xt=urn:btih:" + "a" * 40, info_hash="a" * 40, size="300.0 MB", parsed=parse_title(title))
+
+    class Fake:
+        def __init__(self, name, items):
+            self.name, self.items = name, items
+
+        async def search(self, client, keyword, limit):
+            return self.items
+
+    original = sources.SOURCES
+    sources.SOURCES = {"mikan": Fake("Mikan", [mikan]), "dmhy": Fake("DMHY", [dmhy])}
+    try:
+        result = asyncio.run(sources.search_resources(None, keyword="芙莉莲"))
+    finally:
+        sources.SOURCES = original
+    assert len(result.items) == 1
+    item = result.items[0]
+    assert item.source == "mikan"
+    assert item.magnet and item.torrent_url  # 两边的下载地址合在一起
+    assert item.size == "300.0 MB"
+
+
+def test_format_size_ignores_placeholder_values():
+    from app.services.sources.base import format_size
+
+    assert format_size(1) is None
+    assert format_size(524288000) == "500.0 MB"

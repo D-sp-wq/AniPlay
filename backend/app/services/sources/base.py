@@ -74,8 +74,8 @@ def format_size(num_bytes: int | str | None) -> str | None:
         value = int(num_bytes)
     except (TypeError, ValueError):
         return None
-    if value <= 0:
-        return None
+    if value < 1024:
+        return None  # 有的 RSS 把大小填成 1 之类的占位值；真实视频不可能小于 1 KB，当作不知道
     units = ("B", "KB", "MB", "GB", "TB")
     size = float(value)
     for unit in units:

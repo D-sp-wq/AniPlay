@@ -112,8 +112,9 @@ def test_parse_calendar_normalizes_items():
     full = monday[1]
     assert full.title == "测试番 A&B"  # HTML 转义已还原
     assert full.name == "Welsh & Shedar"
-    assert full.cover == "https://lain.bgm.tv/pic/cover/c/100.jpg"
-    assert full.cover_large == "https://lain.bgm.tv/pic/cover/l/100.jpg"
+    # 旧接口的 150 像素小图改成原图按宽度缩放的高清图
+    assert full.cover == "https://lain.bgm.tv/r/400/pic/cover/l/100.jpg"
+    assert full.cover_large == "https://lain.bgm.tv/r/800/pic/cover/l/100.jpg"
     assert full.url == "https://bgm.tv/subject/100"
     assert (full.score, full.rank, full.watching) == (7.2, 1234, 50)
     assert full.air_date == "2026-10-05"
@@ -370,3 +371,19 @@ async def store_raw_cache(settings, payload):
         await write_cache(db, CALENDAR_CACHE_KEY, payload, timedelta(hours=6))
     finally:
         await db.close()
+
+
+def test_cover_urls_handles_v0_and_unknown_hosts() -> None:
+    from app.services.bangumi import _cover_urls
+
+    # v0 接口已经带 /r/<宽度>，统一换成我们要的宽度
+    assert _cover_urls("https://lain.bgm.tv/r/200/pic/cover/l/13/c5/1_a.jpg") == (
+        "https://lain.bgm.tv/r/400/pic/cover/l/13/c5/1_a.jpg",
+        "https://lain.bgm.tv/r/800/pic/cover/l/13/c5/1_a.jpg",
+    )
+    # 认不出的地址原样使用：第一个当卡片图，最后一个当大图
+    assert _cover_urls("http://example.com/s.jpg", None, "http://example.com/l.jpg") == (
+        "https://example.com/s.jpg",
+        "https://example.com/l.jpg",
+    )
+    assert _cover_urls(None, "") == (None, None)

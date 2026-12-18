@@ -14,6 +14,26 @@ SOURCES: dict[str, BaseSource] = {
 }
 
 
+def _dedupe(items: list[ResourceItem]) -> list[ResourceItem]:
+    """Mikan 和 DMHY 经常收录同一个种子：按 info_hash 只留第一条，
+    并用重复的那条补上第一条缺的磁力链接、种子地址或大小。"""
+    kept: dict[str, ResourceItem] = {}
+    result: list[ResourceItem] = []
+    for item in items:
+        if not item.info_hash:
+            result.append(item)
+            continue
+        first = kept.get(item.info_hash)
+        if first is None:
+            kept[item.info_hash] = item
+            result.append(item)
+            continue
+        for field in ("magnet", "torrent_url", "size"):
+            if not getattr(first, field) and getattr(item, field):
+                setattr(first, field, getattr(item, field))
+    return result
+
+
 async def search_resources(
     client: httpx.AsyncClient,
     keyword: str,
@@ -41,6 +61,8 @@ async def search_resources(
             warnings.append(f"{src.name} 检索异常：{result}")
         else:
             items.extend(result)
+
+    items = _dedupe(items)
 
     # 汇总可选字幕组与分辨率，方便前端直接渲染筛选标签
     subgroups = sorted({item.parsed.subgroup for item in items if item.parsed.subgroup})

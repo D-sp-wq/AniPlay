@@ -170,7 +170,7 @@ async def test_anime_detail_stale_fallback(tmp_path, monkeypatch):
         )
         await write_cache(
             db,
-            "bangumi:subject:400602",
+            "bangumi:subject:v2:400602",
             cached_data.model_dump_json(),
             ttl=timedelta(seconds=-10),
         )

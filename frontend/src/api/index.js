@@ -54,9 +54,11 @@ export function getAnimeDetail(id, { refresh = false } = {}) {
   return apiGet(`/api/anime/${id}`, refresh ? { refresh: 'true' } : {})
 }
 
-// 检索 Mikan / DMHY 资源
-export function searchResources(q, { source = 'all', limit = 40 } = {}) {
-  return apiGet('/api/resources/search', { q, source, limit })
+// 检索 Mikan / DMHY 资源。后端会把结果缓存几分钟；refresh 为 true 时跳过缓存重新查
+export function searchResources(q, { source = 'all', limit = 40, refresh = false } = {}) {
+  const params = { q, source, limit }
+  if (refresh) params.refresh = 'true'
+  return apiGet('/api/resources/search', params)
 }
 
 // 下载管理

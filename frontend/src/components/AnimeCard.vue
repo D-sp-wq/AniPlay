@@ -1,6 +1,6 @@
-<!-- 单部番剧卡片：用于新番日历网格展示，点击触发 select 事件打开详情预览 -->
+<!-- 单部番剧卡片：用于新番日历和搜索结果，点击直接进入番剧详情页 -->
 <script setup>
-import { ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 
 const props = defineProps({
   anime: {
@@ -14,7 +14,18 @@ const props = defineProps({
   },
 })
 
-const emit = defineEmits(['select'])
+// 顺带把标题和封面交给详情页（放在浏览器历史记录里），详情页数据到之前就能先显示出来
+const detailLink = computed(() => ({
+  path: `/anime/${props.anime.id}`,
+  state: {
+    anime: {
+      id: props.anime.id,
+      title: props.anime.title,
+      name: props.anime.name || '',
+      cover: props.anime.cover || '',
+    },
+  },
+}))
 
 const imageFailed = ref(false)
 
@@ -27,10 +38,9 @@ watch(
 </script>
 
 <template>
-  <button
-    type="button"
+  <RouterLink
+    :to="detailLink"
     class="group flex flex-col overflow-hidden rounded-xl border border-slate-200 bg-white text-left shadow-xs transition hover:-translate-y-0.5 hover:border-slate-300 hover:shadow-md focus-visible:ring-2 focus-visible:ring-indigo-500 focus-visible:outline-none dark:border-slate-800 dark:bg-slate-900 dark:hover:border-slate-700"
-    @click="emit('select', anime)"
   >
     <div class="relative aspect-[3/4] w-full overflow-hidden bg-slate-100 dark:bg-slate-800">
       <img
@@ -77,5 +87,5 @@ watch(
         <span v-if="anime.air_date" class="shrink-0">{{ anime.air_date }}</span>
       </div>
     </div>
-  </button>
+  </RouterLink>
 </template>

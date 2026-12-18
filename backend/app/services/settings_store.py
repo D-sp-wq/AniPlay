@@ -21,7 +21,14 @@ DEFAULTS: dict[str, str] = {
     "rename_template": DEFAULT_NAME_TEMPLATE,
     "jellyfin_url": "http://127.0.0.1:8096",
     "jellyfin_api_key": "",
+    # 选集下载的偏好：每集自动推荐哪个版本（详情页）。字幕组留空表示自动挑
+    "pref_subtitle": "简体",
+    "pref_resolution": "1080p",
+    "pref_subgroup": "",
 }
+
+PREF_SUBTITLES = ("简体", "繁体")
+PREF_RESOLUTIONS = ("2160p", "1080p", "720p")
 
 
 class AppSettingsInternal(BaseModel):
@@ -35,6 +42,9 @@ class AppSettingsInternal(BaseModel):
     rename_template: str = DEFAULT_NAME_TEMPLATE
     jellyfin_url: str = "http://127.0.0.1:8096"
     jellyfin_api_key: str = ""  # 留空表示不联动 Jellyfin
+    pref_subtitle: str = "简体"
+    pref_resolution: str = "1080p"
+    pref_subgroup: str = ""
 
 
 class AppSettingsPublic(BaseModel):
@@ -48,6 +58,9 @@ class AppSettingsPublic(BaseModel):
     rename_template: str
     jellyfin_url: str
     jellyfin_api_key_set: bool
+    pref_subtitle: str
+    pref_resolution: str
+    pref_subgroup: str
 
 
 class AppSettingsUpdate(BaseModel):
@@ -63,6 +76,23 @@ class AppSettingsUpdate(BaseModel):
     jellyfin_url: str | None = None
     jellyfin_api_key: str | None = None
     clear_jellyfin_api_key: bool = False
+    pref_subtitle: str | None = None
+    pref_resolution: str | None = None
+    pref_subgroup: str | None = Field(default=None, max_length=60)  # 空字符串 = 自动挑
+
+    @field_validator("pref_subtitle")
+    @classmethod
+    def _check_pref_subtitle(cls, value: str | None) -> str | None:
+        if value is not None and value not in PREF_SUBTITLES:
+            raise ValueError("字幕偏好只能是：" + " / ".join(PREF_SUBTITLES))
+        return value
+
+    @field_validator("pref_resolution")
+    @classmethod
+    def _check_pref_resolution(cls, value: str | None) -> str | None:
+        if value is not None and value not in PREF_RESOLUTIONS:
+            raise ValueError("画质偏好只能是：" + " / ".join(PREF_RESOLUTIONS))
+        return value
 
     @field_validator("download_dir", "media_dir")
     @classmethod
@@ -126,6 +156,11 @@ async def read_app_settings(db: aiosqlite.Connection) -> AppSettingsInternal:
         rename_template=_stored_template(values["rename_template"]),
         jellyfin_url=values["jellyfin_url"].strip().rstrip("/") or DEFAULTS["jellyfin_url"],
         jellyfin_api_key=values["jellyfin_api_key"].strip(),
+        pref_subtitle=values["pref_subtitle"] if values["pref_subtitle"] in PREF_SUBTITLES else DEFAULTS["pref_subtitle"],
+        pref_resolution=(
+            values["pref_resolution"] if values["pref_resolution"] in PREF_RESOLUTIONS else DEFAULTS["pref_resolution"]
+        ),
+        pref_subgroup=values["pref_subgroup"].strip(),
     )
 
 
@@ -141,6 +176,9 @@ def to_public_settings(internal: AppSettingsInternal) -> AppSettingsPublic:
         rename_template=internal.rename_template,
         jellyfin_url=internal.jellyfin_url,
         jellyfin_api_key_set=bool(internal.jellyfin_api_key),
+        pref_subtitle=internal.pref_subtitle,
+        pref_resolution=internal.pref_resolution,
+        pref_subgroup=internal.pref_subgroup,
     )
 
 
@@ -194,6 +232,13 @@ async def update_app_settings(
         updates["jellyfin_api_key"] = payload.jellyfin_api_key.strip()
     elif updates.get("jellyfin_url", current.jellyfin_url) != current.jellyfin_url:
         updates["jellyfin_api_key"] = ""  # 换了 Jellyfin 地址：旧密钥不能发给新地址
+
+    if payload.pref_subtitle is not None:
+        updates["pref_subtitle"] = payload.pref_subtitle
+    if payload.pref_resolution is not None:
+        updates["pref_resolution"] = payload.pref_resolution
+    if payload.pref_subgroup is not None:
+        updates["pref_subgroup"] = payload.pref_subgroup.strip()
 
     for key, value in updates.items():
         await db.execute(

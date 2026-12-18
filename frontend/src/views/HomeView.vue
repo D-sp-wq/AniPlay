@@ -1,10 +1,9 @@
-<!-- 首页：本季每周新番日历，支持按星期切换、搜索筛选、按热度/评分排序与详情预览 -->
+<!-- 首页：本季每周新番日历，支持按星期切换、搜索筛选、按热度/评分排序，点卡片进入详情页 -->
 <script setup>
 import { computed, onMounted, ref } from 'vue'
 
 import { getCalendar } from '../api'
 import AnimeCard from '../components/AnimeCard.vue'
-import AnimePreviewModal from '../components/AnimePreviewModal.vue'
 
 // JS getDay() 返回 0(周日)~6(周六)，转换为后端约定的 1(周一)~7(周日)
 const todayWeekday = new Date().getDay() || 7
@@ -19,16 +18,6 @@ const SHORT_WEEKDAYS = {
   7: '周日',
 }
 
-const FULL_WEEKDAYS = {
-  1: '星期一',
-  2: '星期二',
-  3: '星期三',
-  4: '星期四',
-  5: '星期五',
-  6: '星期六',
-  7: '星期日',
-}
-
 const calendarData = ref(null)
 const loading = ref(true)
 const refreshing = ref(false)
@@ -38,7 +27,6 @@ const refreshError = ref('')
 const selectedTab = ref(todayWeekday) // 1..7 或 'all'
 const sortBy = ref('watching') // 'watching' | 'score'
 const searchQuery = ref('')
-const selectedAnime = ref(null)
 
 async function loadCalendar({ refresh = false } = {}) {
   if (refresh && calendarData.value) {
@@ -393,15 +381,7 @@ const updatedAtLabel = computed(() => {
         :key="anime.id"
         :anime="anime"
         :weekday-label="selectedTab === 'all' ? SHORT_WEEKDAYS[anime.weekday] || '' : ''"
-        @select="selectedAnime = $event"
       />
     </div>
-
-    <!-- 番剧详情预览弹窗 -->
-    <AnimePreviewModal
-      :anime="selectedAnime"
-      :weekday-name="selectedAnime ? FULL_WEEKDAYS[selectedAnime.weekday] || '' : ''"
-      @close="selectedAnime = null"
-    />
   </div>
 </template>

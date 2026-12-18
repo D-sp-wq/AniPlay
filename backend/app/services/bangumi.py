@@ -13,6 +13,7 @@
 import asyncio
 import html
 import logging
+import re
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Any
@@ -28,7 +29,8 @@ logger = logging.getLogger(__name__)
 CALENDAR_URL = "https://api.bgm.tv/calendar"
 SEARCH_URL = "https://api.bgm.tv/v0/search/subjects"
 SUBJECT_URL_TEMPLATE = "https://api.bgm.tv/v0/subjects/{subject_id}"
-CALENDAR_CACHE_KEY = "bangumi:calendar"
+# 键名带版本号：缓存里的数据格式变了（如封面改成高清地址）就加一，旧缓存自然作废
+CALENDAR_CACHE_KEY = "bangumi:calendar:v2"
 # 放送表一天内变化很少，6 小时刷新一次足够，也避免频繁请求 Bangumi
 CALENDAR_CACHE_TTL = timedelta(hours=6)
 SUBJECT_CACHE_TTL = timedelta(hours=6)
@@ -155,10 +157,37 @@ def _https(url: Any) -> str | None:
     return url
 
 
+# Bangumi 的封面地址形如 https://lain.bgm.tv/pic/cover/<尺寸字母>/<路径>，
+# 前面加 /r/<宽度> 可以让图床按指定宽度缩放原图（新接口 v0 本身就这样返回）。
+_BGM_COVER_RE = re.compile(r"^(https://lain\.bgm\.tv)(?:/r/\d+)?/pic/cover/[a-z]/(.+)$")
+CARD_COVER_WIDTH = 400  # 卡片用：高清屏上也清楚，一张约 50 KB
+LARGE_COVER_WIDTH = 800  # 详情页大图：比原图（约 200 KB）小，肉眼看不出差别
+
+
+def _cover_urls(*candidates: Any) -> tuple[str | None, str | None]:
+    """从 Bangumi 给的几种封面地址里，得到（卡片图，大图）两种清晰度。
+
+    旧的放送表接口只给 150 像素左右的小图（/pic/cover/c/），放大后很糊，
+    所以统一改用原图按宽度缩放。认不出的地址原样使用。"""
+    urls = [u for u in (_https(c) for c in candidates) if u]
+    if not urls:
+        return None, None
+    for url in urls:
+        match = _BGM_COVER_RE.match(url)
+        if match:
+            host, path = match.groups()
+            return (
+                f"{host}/r/{CARD_COVER_WIDTH}/pic/cover/l/{path}",
+                f"{host}/r/{LARGE_COVER_WIDTH}/pic/cover/l/{path}",
+            )
+    return urls[0], urls[-1]
+
+
 def _parse_item(raw: dict[str, Any], weekday: int) -> CalendarItem:
     images = raw.get("images") or {}
     rating = raw.get("rating") or {}
     collection = raw.get("collection") or {}
+    cover, cover_large = _cover_urls(images.get("common"), images.get("medium"), images.get("large"))
     # Bangumi 返回的名字带 HTML 转义（例如 & 写成 &amp;amp;），还原成普通文字
     name = html.unescape(str(raw.get("name") or ""))
     name_cn = html.unescape(str(raw.get("name_cn") or ""))
@@ -171,8 +200,8 @@ def _parse_item(raw: dict[str, Any], weekday: int) -> CalendarItem:
         name_cn=name_cn,
         air_date=raw.get("air_date") or None,
         weekday=weekday,
-        cover=_https(images.get("common") or images.get("medium")),
-        cover_large=_https(images.get("large")),
+        cover=cover,
+        cover_large=cover_large,
         score=score if score else None,  # 0 分表示还没人评分
         rank=raw.get("rank") or None,
         watching=int(collection.get("doing") or 0),
@@ -334,8 +363,9 @@ def _extract_subject_common(raw: dict[str, Any]) -> dict[str, Any]:
     name_cn = html.unescape(str(raw.get("name_cn") or ""))
     summary = html.unescape(str(raw.get("summary") or "")).strip()
 
-    cover_raw = images.get("common") or images.get("medium") or raw.get("image")
-    cover_large_raw = images.get("large") or cover_raw
+    cover, cover_large = _cover_urls(
+        images.get("common"), images.get("medium"), raw.get("image"), images.get("large")
+    )
 
     raw_score = rating.get("score", raw.get("score"))
     score = float(raw_score) if raw_score else None
@@ -354,8 +384,8 @@ def _extract_subject_common(raw: dict[str, Any]) -> dict[str, Any]:
         "name_cn": name_cn,
         "summary": summary,
         "air_date": air_date,
-        "cover": _https(cover_raw),
-        "cover_large": _https(cover_large_raw),
+        "cover": cover,
+        "cover_large": cover_large,
         "score": score,
         "rank": rank,
         "watching": int(collection.get("doing") or 0),
@@ -479,7 +509,7 @@ async def get_anime_detail(
     force_refresh: bool = False,
 ) -> AnimeDetail:
     """获取单部番剧详情，优先使用本地缓存；失败时若有旧缓存则降级返回。"""
-    cache_key = f"bangumi:subject:{subject_id}"
+    cache_key = f"bangumi:subject:v2:{subject_id}"
     cached: tuple[AnimeDetailData, datetime, bool] | None = None
 
     entry = await read_cache(db, cache_key)

@@ -23,7 +23,8 @@ router = APIRouter(prefix="/api/downloads", tags=["downloads"])
 
 class CreateDownloadRequest(BaseModel):
     raw_title: str = Field(..., min_length=1, max_length=500)
-    magnet_or_torrent: str = Field(..., min_length=1, max_length=2000)
+    # 动漫花园的磁力链接带一长串 tracker，实测可达 5000 多个字符
+    magnet_or_torrent: str = Field(..., min_length=1, max_length=10000)
     bangumi_id: int | None = None
     episode: str | None = None
     info_hash: str | None = None

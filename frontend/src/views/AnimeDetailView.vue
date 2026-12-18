@@ -1,11 +1,11 @@
-<!-- 番剧详情页：展示番剧信息、一键追番订阅，并集成 Mikan/DMHY 资源搜索与一键下载 -->
+<!-- 番剧详情页：展示番剧信息、一键追番订阅，并按集挑选下载（EpisodePicker） -->
 <script setup>
-import { computed, ref, watch } from 'vue'
+import { ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 
+import EpisodePicker from '../components/EpisodePicker.vue'
 import {
   checkSubscription,
-  createDownload,
   createSubscription,
   deleteSubscription,
   getAnimeDetail,
@@ -22,6 +22,8 @@ const refreshing = ref(false)
 const error = ref('')
 const refreshError = ref('')
 const imageFailed = ref(false)
+// 从卡片点进来时带的标题和封面，详情数据到之前先显示，不让用户对着空白等
+const preview = ref(null)
 
 // 订阅状态
 const subscription = ref(null)
@@ -73,15 +75,6 @@ const resourceLoading = ref(false)
 const resourceError = ref('')
 const resourceWarnings = ref([])
 const resources = ref([])
-const allSubgroups = ref([])
-const allResolutions = ref([])
-const selectedSubgroup = ref('')
-const selectedResolution = ref('')
-
-// 单条资源下载状态：key 为 info_hash 或 title
-const downloadStates = ref({}) // { [key]: { status: 'loading'|'done'|'dup'|'error', label: '' } }
-const downloadError = ref('')
-const copiedKey = ref('')
 
 async function loadSubscriptionState(bangumiId) {
   try {
@@ -92,25 +85,25 @@ async function loadSubscriptionState(bangumiId) {
   }
 }
 
-async function runResourceSearch() {
+// 每次检索加一；结果回来时如果已经有更新的检索（比如换了一部番），就丢掉旧结果
+let resourceSearchSeq = 0
+
+async function runResourceSearch({ refresh = false } = {}) {
   const q = resourceQuery.value.trim()
   if (!q) return
+  const seq = ++resourceSearchSeq
   resourceLoading.value = true
   resourceError.value = ''
-  downloadError.value = ''
   resourceWarnings.value = []
   try {
-    const res = await searchResources(q, { source: resourceSource.value, limit: 50 })
+    const res = await searchResources(q, { source: resourceSource.value, limit: 100, refresh })
+    if (seq !== resourceSearchSeq) return
     resources.value = res.items
     resourceWarnings.value = res.warnings || []
-    allSubgroups.value = res.subgroups || []
-    allResolutions.value = res.resolutions || []
-    selectedSubgroup.value = ''
-    selectedResolution.value = ''
   } catch (e) {
-    resourceError.value = e.message
+    if (seq === resourceSearchSeq) resourceError.value = e.message
   } finally {
-    resourceLoading.value = false
+    if (seq === resourceSearchSeq) resourceLoading.value = false
   }
 }
 
@@ -123,11 +116,15 @@ async function loadDetail(id, { refresh = false } = {}) {
     loading.value = true
     detail.value = null
     error.value = ''
+    const fromCard = window.history.state?.anime
+    preview.value = fromCard && String(fromCard.id) === String(id) ? fromCard : null
     refreshError.value = ''
     imageFailed.value = false
     resources.value = []
     resourceError.value = ''
     resourceWarnings.value = []
+    resourceSearchSeq++ // 上一部番还没回来的检索结果作废
+    resourceLoading.value = false
     subMessage.value = ''
   }
 
@@ -138,7 +135,9 @@ async function loadDetail(id, { refresh = false } = {}) {
       resourceQuery.value = data.title || data.name
       subRules.value = { ...emptyRules(), season: guessSeason(data.title || data.name) }
       showRules.value = false
-      await Promise.all([loadSubscriptionState(data.id), runResourceSearch()])
+      // 番剧信息到了就先显示页面；订阅状态和资源检索（走代理，可能要好几秒）在后台各自加载
+      loadSubscriptionState(data.id)
+      runResourceSearch()
     }
   } catch (e) {
     if (detail.value) {
@@ -194,72 +193,6 @@ async function toggleSubscription() {
     subBusy.value = false
   }
 }
-
-function resourceKey(item) {
-  return item.info_hash || item.magnet || item.torrent_url || item.title
-}
-
-async function pushDownload(item) {
-  const key = resourceKey(item)
-  const target = item.magnet || item.torrent_url
-  if (!target) return
-
-  downloadError.value = ''
-  downloadStates.value = {
-    ...downloadStates.value,
-    [key]: { status: 'loading', label: '推送中…' },
-  }
-  try {
-    await createDownload({
-      raw_title: item.title,
-      magnet_or_torrent: target,
-      bangumi_id: detail.value?.id ?? null,
-      episode: item.parsed?.episode ?? null,
-      info_hash: item.info_hash ?? null,
-      subscription_id: subscription.value?.id ?? null,
-      show_title: detail.value?.title ?? null,
-    })
-    downloadStates.value = {
-      ...downloadStates.value,
-      [key]: { status: 'done', label: '✓ 已推送' },
-    }
-  } catch (e) {
-    const isDup = e.status === 409
-    if (!isDup) {
-      downloadError.value = e.message
-    }
-    downloadStates.value = {
-      ...downloadStates.value,
-      [key]: {
-        status: isDup ? 'dup' : 'error',
-        label: isDup ? '已在队列' : '重试',
-      },
-    }
-  }
-}
-
-async function copyLink(item) {
-  const link = item.magnet || item.torrent_url
-  if (!link || !navigator.clipboard) return
-  try {
-    await navigator.clipboard.writeText(link)
-    const key = resourceKey(item)
-    copiedKey.value = key
-    setTimeout(() => {
-      if (copiedKey.value === key) copiedKey.value = ''
-    }, 1500)
-  } catch {
-    // 剪贴板不可用时静默忽略
-  }
-}
-
-const filteredResources = computed(() => {
-  return resources.value.filter((item) => {
-    if (selectedSubgroup.value && item.parsed?.subgroup !== selectedSubgroup.value) return false
-    if (selectedResolution.value && item.parsed?.resolution !== selectedResolution.value) return false
-    return true
-  })
-})
 
 function goBack() {
   if (window.history.length > 1) {
@@ -331,10 +264,35 @@ watch(
       class="rounded-2xl border border-slate-200 bg-white p-6 dark:border-slate-800 dark:bg-slate-900"
     >
       <div class="flex flex-col gap-6 sm:flex-row">
-        <div class="mx-auto aspect-[3/4] w-44 shrink-0 animate-pulse rounded-xl bg-slate-200 dark:bg-slate-800 sm:mx-0" />
+        <!-- 从卡片点进来时，先用卡片上已经加载好的封面和标题顶上 -->
+        <div
+          class="mx-auto aspect-[3/4] w-44 shrink-0 overflow-hidden rounded-xl bg-slate-200 dark:bg-slate-800 sm:mx-0 sm:w-52"
+          :class="{ 'animate-pulse': !preview?.cover }"
+        >
+          <img
+            v-if="preview?.cover"
+            :src="preview.cover"
+            :alt="preview.title"
+            referrerpolicy="no-referrer"
+            class="h-full w-full object-cover"
+          />
+        </div>
         <div class="flex-1 space-y-3">
-          <div class="h-7 w-2/3 animate-pulse rounded bg-slate-200 dark:bg-slate-800" />
-          <div class="h-4 w-1/3 animate-pulse rounded bg-slate-200 dark:bg-slate-800" />
+          <template v-if="preview">
+            <h1 class="text-xl font-bold leading-snug text-slate-900 dark:text-slate-100 sm:text-2xl">
+              {{ preview.title }}
+            </h1>
+            <p
+              v-if="preview.name && preview.name !== preview.title"
+              class="text-sm text-slate-500 dark:text-slate-400"
+            >
+              {{ preview.name }}
+            </p>
+          </template>
+          <template v-else>
+            <div class="h-7 w-2/3 animate-pulse rounded bg-slate-200 dark:bg-slate-800" />
+            <div class="h-4 w-1/3 animate-pulse rounded bg-slate-200 dark:bg-slate-800" />
+          </template>
           <div class="h-24 w-full animate-pulse rounded bg-slate-200 dark:bg-slate-800" />
         </div>
       </div>
@@ -555,235 +513,67 @@ watch(
         </div>
       </section>
 
-      <!-- 资源检索与一键下载面板 -->
+      <!-- 选集下载 -->
       <section
         class="space-y-4 rounded-2xl border border-slate-200 bg-white p-5 shadow-xs dark:border-slate-800 dark:bg-slate-900 sm:p-6"
       >
         <div class="flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <h2 class="text-base font-bold text-slate-900 dark:text-slate-100">资源检索与下载</h2>
-            <p class="text-xs text-slate-500 dark:text-slate-400">
-              聚合 Mikan（蜜柑计划）与 DMHY（动漫花园），自动解析字幕组与清晰度并推送到 qBittorrent。
-            </p>
-          </div>
-          <RouterLink
-            to="/downloads"
-            class="text-xs font-medium text-indigo-600 hover:underline dark:text-indigo-400"
-          >
-            前往下载管理 →
+          <h2 class="text-base font-bold text-slate-900 dark:text-slate-100">选集下载</h2>
+          <RouterLink to="/downloads" class="text-xs font-medium text-indigo-600 hover:underline dark:text-indigo-400">
+            下载管理 →
           </RouterLink>
         </div>
 
-        <!-- 搜索关键词与来源选择 -->
-        <form class="flex flex-wrap gap-2" @submit.prevent="runResourceSearch">
-          <input
-            v-model="resourceQuery"
-            type="text"
-            placeholder="资源搜索关键词…"
-            class="min-w-48 flex-1 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 text-sm text-slate-900 focus:border-indigo-500 focus:bg-white focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
-          />
-          <select
-            v-model="resourceSource"
-            class="rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm text-slate-700 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200"
-            @change="runResourceSearch"
-          >
-            <option value="all">全部来源</option>
-            <option value="mikan">仅 Mikan</option>
-            <option value="dmhy">仅 DMHY</option>
-          </select>
-          <button
-            type="submit"
-            :disabled="resourceLoading || !resourceQuery.trim()"
-            class="rounded-xl bg-indigo-600 px-4 py-2 text-sm font-medium text-white transition hover:bg-indigo-500 disabled:opacity-60"
-          >
-            {{ resourceLoading ? '检索中…' : '搜索资源' }}
-          </button>
-        </form>
-
-        <!-- 部分源警告 -->
         <div
           v-if="resourceWarnings.length > 0"
           class="rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2 text-xs text-amber-800 dark:border-amber-900/60 dark:bg-amber-950/40 dark:text-amber-300"
         >
-          {{ resourceWarnings.join('；') }}
+          部分资源站没连上，结果可能不全：{{ resourceWarnings.join('；') }}
         </div>
 
-        <!-- 推送下载失败提示条（避免长报错撑爆按钮） -->
-        <div
-          v-if="downloadError"
-          class="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs text-rose-700 dark:border-rose-900/60 dark:bg-rose-950/40 dark:text-rose-300"
-        >
-          <span>下载推送失败：{{ downloadError }}</span>
-          <div class="flex items-center gap-3">
-            <RouterLink to="/settings" class="font-semibold underline underline-offset-2">
-              前往设置配置下载器 →
-            </RouterLink>
-            <button
-              type="button"
-              aria-label="关闭错误提示"
-              class="font-medium hover:opacity-75"
-              @click="downloadError = ''"
+        <EpisodePicker
+          :key="detail.id"
+          :bangumi-id="detail.id"
+          :show-title="detail.title"
+          :total-episodes="detail.eps || detail.total_episodes || 0"
+          :resources="resources"
+          :loading="resourceLoading"
+          :error="resourceError"
+          :subscription-id="subscription?.id ?? null"
+        />
+
+        <!-- 资源站用的名字和番名不一样时，手动换关键词 -->
+        <details class="text-sm">
+          <summary class="cursor-pointer text-slate-500 hover:text-indigo-600 dark:text-slate-400 dark:hover:text-indigo-400">
+            找不到想要的集？换个关键词搜索
+          </summary>
+          <form class="mt-3 flex flex-wrap gap-2" @submit.prevent="runResourceSearch({ refresh: true })">
+            <input
+              v-model="resourceQuery"
+              type="text"
+              aria-label="资源搜索关键词"
+              placeholder="如日文原名或简短的名字"
+              class="min-w-48 flex-1 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 text-sm text-slate-900 focus:border-indigo-500 focus:bg-white focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+            />
+            <select
+              v-model="resourceSource"
+              aria-label="资源站"
+              class="rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm text-slate-700 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200"
+              @change="runResourceSearch()"
             >
-              ✕
+              <option value="all">全部资源站</option>
+              <option value="mikan">只搜 Mikan</option>
+              <option value="dmhy">只搜动漫花园</option>
+            </select>
+            <button
+              type="submit"
+              :disabled="resourceLoading || !resourceQuery.trim()"
+              class="rounded-xl bg-indigo-600 px-4 py-2 text-sm font-medium text-white transition hover:bg-indigo-500 disabled:opacity-60"
+            >
+              {{ resourceLoading ? '搜索中…' : '搜索' }}
             </button>
-          </div>
-        </div>
-
-        <!-- 字幕组与分辨率快速筛选 -->
-        <div v-if="allSubgroups.length > 0 || allResolutions.length > 0" class="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            class="rounded-lg px-2.5 py-1 text-xs transition"
-            :class="
-              !selectedSubgroup && !selectedResolution
-                ? 'bg-slate-900 font-medium text-white dark:bg-slate-100 dark:text-slate-900'
-                : 'bg-slate-100 text-slate-600 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-300'
-            "
-            @click="selectedSubgroup = ''; selectedResolution = ''"
-          >
-            全部 ({{ resources.length }})
-          </button>
-          <button
-            v-for="res in allResolutions"
-            :key="res"
-            type="button"
-            class="rounded-lg px-2.5 py-1 text-xs transition"
-            :class="
-              selectedResolution === res
-                ? 'bg-indigo-600 font-medium text-white'
-                : 'bg-slate-100 text-slate-600 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-300'
-            "
-            @click="selectedResolution = selectedResolution === res ? '' : res"
-          >
-            {{ res }}
-          </button>
-          <button
-            v-for="sub in allSubgroups.slice(0, 10)"
-            :key="sub"
-            type="button"
-            class="rounded-lg px-2.5 py-1 text-xs transition"
-            :class="
-              selectedSubgroup === sub
-                ? 'bg-violet-600 font-medium text-white'
-                : 'bg-slate-100 text-slate-600 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-300'
-            "
-            @click="selectedSubgroup = selectedSubgroup === sub ? '' : sub"
-          >
-            {{ sub }}
-          </button>
-        </div>
-
-        <!-- 资源列表状态 -->
-        <div v-if="resourceLoading" class="space-y-2.5">
-          <div
-            v-for="n in 4"
-            :key="n"
-            class="h-16 animate-pulse rounded-xl bg-slate-100 dark:bg-slate-800/70"
-          />
-        </div>
-
-        <div
-          v-else-if="resourceError"
-          class="rounded-xl border border-rose-200 bg-rose-50 p-4 text-xs text-rose-700 dark:border-rose-900/60 dark:bg-rose-950/40 dark:text-rose-300"
-        >
-          {{ resourceError }}
-        </div>
-
-        <div
-          v-else-if="filteredResources.length === 0"
-          class="rounded-xl border border-slate-200 bg-slate-50/70 p-6 text-center text-xs text-slate-500 dark:border-slate-800 dark:bg-slate-950/50 dark:text-slate-400"
-        >
-          暂无匹配的资源，可以尝试缩短或修改上方搜索关键词（如改用日文原名或简短关键词）。
-        </div>
-
-        <ul v-else class="divide-y divide-slate-100 dark:divide-slate-800">
-          <li
-            v-for="item in filteredResources"
-            :key="resourceKey(item)"
-            class="flex flex-col justify-between gap-3 py-3 sm:flex-row sm:items-center"
-          >
-            <div class="min-w-0 space-y-1.5">
-              <p class="break-all text-sm font-medium text-slate-900 dark:text-slate-100">
-                {{ item.title }}
-              </p>
-              <div class="flex flex-wrap items-center gap-1.5 text-[11px]">
-                <span
-                  class="rounded px-1.5 py-0.5 font-medium uppercase"
-                  :class="
-                    item.source === 'mikan'
-                      ? 'bg-orange-100 text-orange-700 dark:bg-orange-950/60 dark:text-orange-300'
-                      : 'bg-sky-100 text-sky-700 dark:bg-sky-950/60 dark:text-sky-300'
-                  "
-                >
-                  {{ item.source }}
-                </span>
-                <span
-                  v-if="item.parsed?.subgroup"
-                  class="rounded bg-violet-100 px-1.5 py-0.5 font-medium text-violet-700 dark:bg-violet-950/60 dark:text-violet-300"
-                >
-                  {{ item.parsed.subgroup }}
-                </span>
-                <span
-                  v-if="item.parsed?.episode"
-                  class="rounded bg-indigo-100 px-1.5 py-0.5 font-medium text-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-300"
-                >
-                  第 {{ item.parsed.episode }} 话
-                </span>
-                <span
-                  v-else-if="item.parsed?.is_collection"
-                  class="rounded bg-emerald-100 px-1.5 py-0.5 font-medium text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300"
-                >
-                  合集
-                </span>
-                <span
-                  v-if="item.parsed?.resolution"
-                  class="rounded bg-slate-100 px-1.5 py-0.5 text-slate-700 dark:bg-slate-800 dark:text-slate-300"
-                >
-                  {{ item.parsed.resolution }}
-                </span>
-                <span
-                  v-if="item.parsed?.codec"
-                  class="rounded bg-slate-100 px-1.5 py-0.5 text-slate-600 dark:bg-slate-800 dark:text-slate-400"
-                >
-                  {{ item.parsed.codec }}
-                </span>
-                <span
-                  v-if="item.parsed?.subtitle"
-                  class="rounded bg-slate-100 px-1.5 py-0.5 text-slate-600 dark:bg-slate-800 dark:text-slate-400"
-                >
-                  {{ item.parsed.subtitle }}
-                </span>
-                <span v-if="item.size" class="text-slate-500 dark:text-slate-400">
-                  {{ item.size }}
-                </span>
-              </div>
-            </div>
-
-            <div class="flex shrink-0 items-center gap-2">
-              <button
-                type="button"
-                class="rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs text-slate-600 transition hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
-                @click="copyLink(item)"
-              >
-                {{ copiedKey === resourceKey(item) ? '已复制' : '复制链接' }}
-              </button>
-              <button
-                type="button"
-                :disabled="downloadStates[resourceKey(item)]?.status === 'loading'"
-                class="shrink-0 whitespace-nowrap rounded-lg px-3 py-1.5 text-xs font-medium text-white transition disabled:opacity-60"
-                :class="{
-                  'bg-indigo-600 hover:bg-indigo-500': !downloadStates[resourceKey(item)] || downloadStates[resourceKey(item)]?.status === 'loading',
-                  'bg-rose-600 hover:bg-rose-500': downloadStates[resourceKey(item)]?.status === 'error',
-                  'bg-emerald-600': downloadStates[resourceKey(item)]?.status === 'done',
-                  'bg-slate-500': downloadStates[resourceKey(item)]?.status === 'dup',
-                }"
-                @click="pushDownload(item)"
-              >
-                {{ downloadStates[resourceKey(item)]?.label || '一键下载' }}
-              </button>
-            </div>
-          </li>
-        </ul>
+          </form>
+        </details>
       </section>
     </template>
   </div>

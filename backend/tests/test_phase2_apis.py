@@ -229,3 +229,34 @@ def test_changing_qb_address_clears_the_saved_password(tmp_path):
         assert moved["qb_password_set"] is False  # 换了地址：旧密码不跟着走
         both = client.put("/api/settings", json={"qb_url": "http://nas:8080", "qb_password": "new"}).json()
         assert both["qb_password_set"] is True
+
+
+def test_download_preferences_saved_and_validated(tmp_path):
+    app = main_module.create_app(Settings(data_dir=tmp_path))
+    with TestClient(app) as client:
+        body = client.get("/api/settings").json()
+        assert (body["pref_subtitle"], body["pref_resolution"], body["pref_subgroup"]) == ("简体", "1080p", "")
+
+        ok = client.put(
+            "/api/settings",
+            json={"pref_subtitle": "繁体", "pref_resolution": "720p", "pref_subgroup": " 桜都字幕组 "},
+        )
+        assert ok.status_code == 200
+        body = client.get("/api/settings").json()
+        assert (body["pref_subtitle"], body["pref_resolution"], body["pref_subgroup"]) == ("繁体", "720p", "桜都字幕组")
+
+        # 改一项不影响其他项；空字符串表示字幕组改回自动
+        client.put("/api/settings", json={"pref_subgroup": ""})
+        body = client.get("/api/settings").json()
+        assert (body["pref_subtitle"], body["pref_subgroup"]) == ("繁体", "")
+
+        assert client.put("/api/settings", json={"pref_subtitle": "日文"}).status_code == 422
+        assert client.put("/api/settings", json={"pref_resolution": "480p"}).status_code == 422
+
+
+def test_create_download_accepts_long_dmhy_magnet():
+    from app.routers.downloads import CreateDownloadRequest
+
+    magnet = "magnet:?xt=urn:btih:" + "a" * 40 + "&tr=" + "&tr=".join(["http://tracker.example/announce"] * 160)
+    assert len(magnet) > 5000
+    assert CreateDownloadRequest(raw_title="x", magnet_or_torrent=magnet).magnet_or_torrent == magnet

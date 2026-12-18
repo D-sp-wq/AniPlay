@@ -61,10 +61,6 @@ function submitSearch() {
   }
 }
 
-function openDetail(anime) {
-  router.push(`/anime/${anime.id}`)
-}
-
 watch(
   () => route.query.q,
   (q) => {
@@ -172,7 +168,6 @@ watch(
           v-for="anime in items"
           :key="anime.id"
           :anime="anime"
-          @select="openDetail(anime)"
         />
       </div>
 
