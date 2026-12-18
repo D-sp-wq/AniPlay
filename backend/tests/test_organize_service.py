@@ -6,7 +6,7 @@ from fastapi.testclient import TestClient
 
 from app.config import Settings
 from app.main import create_app
-from app.routers import downloads as downloads_router
+from app.services import download_service
 from app.services import organize_service
 from app.services.downloaders import DownloaderError, TorrentStatus
 
@@ -54,8 +54,7 @@ def torrent(content_path: Path, *, progress=1.0, state="pausedUP", size=1234) ->
 def env(tmp_path, monkeypatch):
     events: list = []
     qb = FakeQB(events)
-    monkeypatch.setattr(organize_service, "_build_qb", lambda _settings: qb)
-    monkeypatch.setattr(downloads_router, "_build_qb", lambda _settings: qb)
+    monkeypatch.setattr(download_service, "build_qb", lambda _settings: qb)
 
     settings = Settings(_env_file=None, data_dir=tmp_path / "data")
     app = create_app(settings)

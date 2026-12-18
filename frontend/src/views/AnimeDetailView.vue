@@ -4,6 +4,7 @@ import { computed, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 
 import {
+  checkSubscription,
   createDownload,
   createSubscription,
   deleteSubscription,
@@ -26,6 +27,44 @@ const imageFailed = ref(false)
 const subscription = ref(null)
 const subBusy = ref(false)
 const subMessage = ref('')
+const showRules = ref(false)
+// 追番规则（订阅时一并保存；留空表示不限制）
+const subRules = ref(emptyRules())
+
+function emptyRules() {
+  return {
+    season: 1,
+    episode_offset: 0,
+    search_keyword: '',
+    subgroup_filter: '',
+    resolution_filter: '',
+    include_keywords: '',
+    exclude_keywords: '',
+  }
+}
+
+const CHINESE_DIGITS = { 一: 1, 二: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9 }
+
+// 中文数字（一～九十九）转成数字：十二 → 12，二十三 → 23；认不出返回 0
+function chineseToNumber(text) {
+  if (!text.includes('十')) return text.length === 1 ? CHINESE_DIGITS[text] || 0 : 0
+  const [tens, ones] = text.split('十')
+  const tensValue = tens === '' ? 1 : CHINESE_DIGITS[tens] || 0
+  const onesValue = ones === '' ? 0 : CHINESE_DIGITS[ones] || 0
+  return tensValue && (ones === '' || onesValue) ? tensValue * 10 + onesValue : 0
+}
+
+// Bangumi 的续作是单独的条目，标题里常带“第二季”。资源标题里的季度必须和订阅的季度一致，这里先猜一个
+function guessSeason(title) {
+  const match =
+    /第\s*([一二三四五六七八九十\d]{1,3})\s*[季期]|(\d{1,2})(?:st|nd|rd|th)\s+Season|Season\s*(\d{1,2})|\bS(\d{1,2})\b/i.exec(
+      title || '',
+    )
+  if (!match) return 1
+  const raw = match[1] || match[2] || match[3] || match[4]
+  const value = /^\d+$/.test(raw) ? Number(raw) : chineseToNumber(raw)
+  return value >= 1 && value <= 99 ? value : 1
+}
 
 // 资源检索状态
 const resourceQuery = ref('')
@@ -97,6 +136,8 @@ async function loadDetail(id, { refresh = false } = {}) {
     detail.value = data
     if (!refresh) {
       resourceQuery.value = data.title || data.name
+      subRules.value = { ...emptyRules(), season: guessSeason(data.title || data.name) }
+      showRules.value = false
       await Promise.all([loadSubscriptionState(data.id), runResourceSearch()])
     }
   } catch (e) {
@@ -121,14 +162,31 @@ async function toggleSubscription() {
       subscription.value = null
       subMessage.value = '已取消追番'
     } else {
+      const rules = subRules.value
       subscription.value = await createSubscription({
         bangumi_id: detail.value.id,
         title: detail.value.title,
         poster_url: detail.value.cover_large || detail.value.cover,
-        subgroup_filter: selectedSubgroup.value,
-        resolution_filter: selectedResolution.value,
+        season: Math.max(1, Math.floor(Number(rules.season)) || 1),
+        // 本季总话数（Bangumi 里的话数）：超过它的集数不会自动下载，防止把连续编号当成本季集数
+        max_episode: detail.value.eps || detail.value.total_episodes || 0,
+        episode_offset: Math.max(0, Math.floor(Number(rules.episode_offset)) || 0),
+        search_keyword: rules.search_keyword,
+        // 规则没填时，沿用下面资源列表里点选的字幕组 / 清晰度
+        subgroup_filter: rules.subgroup_filter || selectedSubgroup.value,
+        resolution_filter: rules.resolution_filter || selectedResolution.value,
+        include_keywords: rules.include_keywords,
+        exclude_keywords: rules.exclude_keywords,
       })
-      subMessage.value = '已加入追番列表'
+      showRules.value = false
+      subMessage.value = '已加入追番列表，正在检查资源…'
+      // 马上检查一次：符合规则的最新一集会自动开始下载，之后每集自动下载
+      try {
+        const result = await checkSubscription(subscription.value.id)
+        subMessage.value = `已加入追番列表。${result.message}`
+      } catch (e) {
+        subMessage.value = `已加入追番列表，但检查失败：${e.message}（稍后会自动重试）`
+      }
     }
   } catch (e) {
     subMessage.value = e.message
@@ -364,6 +422,91 @@ watch(
             <p v-if="subMessage" class="text-xs font-medium text-indigo-600 dark:text-indigo-400">
               {{ subMessage }}
             </p>
+
+            <!-- 追番规则：订阅前设置；订阅后到「追番」页修改 -->
+            <div v-if="!subscription" class="text-xs">
+              <button
+                type="button"
+                class="font-medium text-slate-500 hover:text-indigo-600 dark:text-slate-400 dark:hover:text-indigo-400"
+                @click="showRules = !showRules"
+              >
+                {{ showRules ? '收起追番规则 ▴' : '设置追番规则（字幕组、清晰度、关键词）▾' }}
+              </button>
+              <form
+                v-if="showRules"
+                class="mt-2 grid gap-3 rounded-xl border border-slate-200 bg-slate-50 p-3 dark:border-slate-700 dark:bg-slate-950 sm:grid-cols-2"
+                @submit.prevent
+              >
+                <label class="space-y-1">
+                  <span class="text-slate-500 dark:text-slate-400">季度（资源标题里的季度要和它一致）</span>
+                  <input
+                    v-model.number="subRules.season"
+                    type="number"
+                    min="1"
+                    max="99"
+                    class="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 dark:border-slate-700 dark:bg-slate-900"
+                  />
+                </label>
+                <label class="space-y-1">
+                  <span class="text-slate-500 dark:text-slate-400">集数偏移（续作的资源用连续编号时填，如前作 28 集就填 28；一般留 0）</span>
+                  <input
+                    v-model.number="subRules.episode_offset"
+                    type="number"
+                    min="0"
+                    max="999"
+                    class="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 dark:border-slate-700 dark:bg-slate-900"
+                  />
+                </label>
+                <label class="space-y-1">
+                  <span class="text-slate-500 dark:text-slate-400">搜索关键词（留空用番名）</span>
+                  <input
+                    v-model="subRules.search_keyword"
+                    type="text"
+                    :placeholder="detail.title"
+                    class="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 dark:border-slate-700 dark:bg-slate-900"
+                  />
+                </label>
+                <label class="space-y-1">
+                  <span class="text-slate-500 dark:text-slate-400">字幕组（可写多个，逗号隔开，靠前的优先）</span>
+                  <input
+                    v-model="subRules.subgroup_filter"
+                    type="text"
+                    placeholder="如 ANi，LoliHouse"
+                    class="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 dark:border-slate-700 dark:bg-slate-900"
+                  />
+                </label>
+                <label class="space-y-1">
+                  <span class="text-slate-500 dark:text-slate-400">清晰度（可写多个）</span>
+                  <input
+                    v-model="subRules.resolution_filter"
+                    type="text"
+                    placeholder="如 1080p"
+                    class="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 dark:border-slate-700 dark:bg-slate-900"
+                  />
+                </label>
+                <label class="space-y-1">
+                  <span class="text-slate-500 dark:text-slate-400">必须包含（每个词都要有）</span>
+                  <input
+                    v-model="subRules.include_keywords"
+                    type="text"
+                    placeholder="如 简日"
+                    class="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 dark:border-slate-700 dark:bg-slate-900"
+                  />
+                </label>
+                <label class="space-y-1">
+                  <span class="text-slate-500 dark:text-slate-400">排除（出现任一个就不要）</span>
+                  <input
+                    v-model="subRules.exclude_keywords"
+                    type="text"
+                    placeholder="如 HEVC"
+                    class="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 dark:border-slate-700 dark:bg-slate-900"
+                  />
+                </label>
+                <p class="text-slate-500 dark:text-slate-400 sm:col-span-2">
+                  点「一键追番」后会先下载当前最新的一集，之后每集更新时自动下载；更早的集数不会补下，需要的话在下面手动选。合集和认不出集数的资源不会自动下载。
+                </p>
+              </form>
+            </div>
 
             <dl class="flex flex-wrap gap-x-6 gap-y-2 text-sm">
               <div>

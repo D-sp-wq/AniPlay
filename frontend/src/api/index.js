@@ -89,6 +89,16 @@ export function deleteSubscription(subId) {
   return apiDelete(`/api/subscriptions/${subId}`)
 }
 
+// 立即检查某个订阅有没有新集（符合规则的会自动推送下载）。返回 { status, message, downloaded, found, matched }
+export function checkSubscription(subId) {
+  return apiPost(`/api/subscriptions/${subId}/check`)
+}
+
+// 立即检查所有开启中的订阅。返回 { checked, downloaded, errors }
+export function checkAllSubscriptions() {
+  return apiPost('/api/subscriptions/check-all')
+}
+
 // 系统配置（qBittorrent 与目录设置）
 export function getAppSettings() {
   return apiGet('/api/settings')

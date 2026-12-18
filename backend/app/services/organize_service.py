@@ -15,7 +15,8 @@ from pathlib import Path
 from typing import Any
 
 from app.database import connect
-from app.services.downloaders import DownloaderError, QBittorrentDownloader, TorrentStatus
+from app.services import download_service
+from app.services.downloaders import DownloaderError, TorrentStatus
 from app.services.organizer import (
     OrganizeError,
     build_plan,
@@ -49,14 +50,6 @@ class TaskNotFound(Exception):
 def is_download_finished(torrent: TorrentStatus) -> bool:
     state = torrent.state.lower()
     return torrent.progress >= 1.0 and state not in _BUSY_STATES and state not in _BAD_STATES
-
-
-def _build_qb(app_settings: AppSettingsInternal) -> QBittorrentDownloader:
-    return QBittorrentDownloader(
-        base_url=app_settings.qb_url,
-        username=app_settings.qb_username,
-        password=app_settings.qb_password,
-    )
 
 
 def _source_of(torrent: TorrentStatus) -> str:
@@ -95,7 +88,7 @@ async def _organize_task_locked(app: Any, task_id: int) -> OrganizeOutcome:
             return OrganizeOutcome("already_done", "这个任务已经整理过了")
 
         app_settings = await read_app_settings(db)
-        qb = _build_qb(app_settings)
+        qb = download_service.build_qb(app_settings)
         target_hash = str(row["external_gid"] or row["info_hash"] or "").lower()
 
         # 1. 向 qBittorrent 确认下载状态
@@ -250,7 +243,7 @@ async def auto_organize_job(app: Any) -> None:
             return
 
         try:
-            torrents = await _build_qb(app_settings).list_torrents()
+            torrents = await download_service.build_qb(app_settings).list_torrents()
         except DownloaderError as exc:
             logger.info("自动整理：连不上 qBittorrent，下次再试（%s）", exc)
             return

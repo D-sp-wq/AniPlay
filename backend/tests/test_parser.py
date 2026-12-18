@@ -98,3 +98,45 @@ def test_parse_season_variants():
     assert parse_title("[ANi] 某番剧 第3季 - 01 [1080p]").season == 3
     assert parse_title("[ANi] 某番剧 第二季 - 01 [1080p]").season == 2
     assert parse_title("[ANi] 某番剧 - 01 [1080p]").season == 1
+
+
+@pytest.mark.parametrize(
+    ("raw", "episode", "is_collection"),
+    [
+        # 番名以数字结尾：“名字 2 - 05”不是 2 到 05 的范围
+        ("[G] Mob Psycho 100 - 05 [1080p]", "05", False),
+        ("[G] Spy x Family 2 - 05 [1080p]", "05", False),
+        ("[G] 86 - 05 [1080p]", "05", False),
+        ("[G] 某番 3 - 12 [1080p]", "12", False),
+        # 真正的合集
+        ("[G] 某番 01-12 [1080p]", None, True),
+        ("[G] 某番 [01 - 12 Fin][1080p]", None, True),
+        ("[G] 某番 [1-12][1080p]", None, True),
+        ("[G] Title EP01-EP12 [1080p]", None, True),
+        ("[G] 某番 全12话 [1080p]", None, True),
+        # 其他写法的单集
+        ("[G] Title S02E05 [1080p]", "05", False),
+        ("[G] 某番 [12 END][1080p]", "12", False),
+        ("[G] 某番 [12v2][1080p]", "12v2", False),
+    ],
+)
+def test_parse_numeric_titles_and_collections(raw, episode, is_collection):
+    parsed = parse_title(raw)
+    assert (parsed.episode, parsed.is_collection) == (episode, is_collection)
+
+
+@pytest.mark.parametrize(
+    ("raw", "season"),
+    [
+        ("[G] Sousou no Frieren 2nd Season - 05 [1080p]", 2),
+        ("[G] Title 3rd Season - 05 [1080p]", 3),
+        ("[G] 某番 第十二期 - 05 [1080p]", 12),
+        ("[G] 某番 第二十季 - 05 [1080p]", 20),
+        ("[G] 某番 第二十三季 - 05 [1080p]", 23),
+        ("[G] 某番 第十季 - 05 [1080p]", 10),
+        ("[G] 某番 第2部 - 05 [1080p]", 2),
+        ("[G] 某番 - 05 [1080p]", 1),
+    ],
+)
+def test_parse_more_season_forms(raw, season):
+    assert parse_title(raw).season == season

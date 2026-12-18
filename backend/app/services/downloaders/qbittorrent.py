@@ -9,7 +9,7 @@ from contextlib import asynccontextmanager
 
 import httpx
 
-from app.services.downloaders.base import BaseDownloader, DownloaderError, TorrentStatus
+from app.services.downloaders.base import BaseDownloader, DownloaderError, TorrentRejected, TorrentStatus
 
 ANIPLAY_CATEGORY = "aniplay"
 
@@ -104,7 +104,7 @@ class QBittorrentDownloader(BaseDownloader):
                 raise DownloaderError(f"推送种子到 qBittorrent 失败：{exc.__class__.__name__}") from exc
 
             if resp.text.strip() == "Fails.":
-                raise DownloaderError("qBittorrent 拒绝了该种子或磁力链接")
+                raise TorrentRejected("qBittorrent 拒绝了该种子或磁力链接（链接失效，或已经在 qBittorrent 里）")
 
     async def list_torrents(self, category: str = ANIPLAY_CATEGORY) -> list[TorrentStatus]:
         async with self._client() as client:

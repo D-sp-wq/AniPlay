@@ -9,6 +9,13 @@ class DownloaderError(Exception):
     """下载器连接或操作失败（message 为中文说明）。"""
 
 
+class TorrentRejected(DownloaderError):
+    """下载器是连得上的，但拒绝了这一个种子（链接失效、已经在下载器里等）。
+
+    和“下载器连不上”要区分开：前者只影响这一个资源，后者说明后面的也不用试了。
+    """
+
+
 class TorrentStatus(BaseModel):
     gid: str  # qBittorrent 中为 info_hash
     name: str

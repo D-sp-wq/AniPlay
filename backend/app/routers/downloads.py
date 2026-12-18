@@ -4,10 +4,11 @@ from fastapi import APIRouter, HTTPException, Path, Query, Request
 from pydantic import BaseModel, Field
 
 from app.database import connect
-from app.services.downloaders import DownloaderError, QBittorrentDownloader, TorrentStatus
+from app.services import download_service
+from app.services.download_service import DuplicateDownload, push_download
+from app.services.downloaders import DownloaderError, TorrentStatus
 from app.services.organize_service import TaskNotFound, organize_task
-from app.services.settings_store import AppSettingsInternal, read_app_settings
-from app.services.sources.base import extract_info_hash
+from app.services.settings_store import read_app_settings
 
 router = APIRouter(prefix="/api/downloads", tags=["downloads"])
 
@@ -55,14 +56,6 @@ class DownloadListResponse(BaseModel):
     qb_error: str | None = None
 
 
-def _build_qb(app_settings: AppSettingsInternal) -> QBittorrentDownloader:
-    return QBittorrentDownloader(
-        base_url=app_settings.qb_url,
-        username=app_settings.qb_username,
-        password=app_settings.qb_password,
-    )
-
-
 def _map_qb_state(qb_state: str, progress: float) -> str:
     lowered = qb_state.lower()
     if progress >= 1.0 or lowered in ("uploading", "stalledup", "queuedup", "forcedup", "pausedup", "stoppedup"):
@@ -97,7 +90,7 @@ async def list_downloads(request: Request) -> DownloadListResponse:
     qb_connected = True
     qb_error: str | None = None
     try:
-        torrents = await _build_qb(app_settings).list_torrents()
+        torrents = await download_service.build_qb(app_settings).list_torrents()
         qb_map = {t.gid: t for t in torrents if t.gid}
     except DownloaderError as exc:
         qb_connected = False
@@ -143,56 +136,26 @@ async def list_downloads(request: Request) -> DownloadListResponse:
 
 @router.post("", response_model=DownloadTaskItem, status_code=201, summary="推送一键下载任务")
 async def create_download(request: Request, body: CreateDownloadRequest) -> DownloadTaskItem:
-    resolved_hash = (
-        body.info_hash.strip().lower()
-        if body.info_hash and body.info_hash.strip()
-        else extract_info_hash(magnet=body.magnet_or_torrent, torrent_url=body.magnet_or_torrent)
-    )
-
     db = await connect(request.app.state.settings.db_path)
     try:
-        if resolved_hash:
-            async with db.execute(
-                "SELECT id FROM download_tasks WHERE info_hash = ?", (resolved_hash,)
-            ) as cursor:
-                existing = await cursor.fetchone()
-            if existing is not None:
-                raise HTTPException(status_code=409, detail="该资源已在下载列表中，已自动去重")
-
         app_settings = await read_app_settings(db)
-        qb = _build_qb(app_settings)
         try:
-            await qb.add_torrent(
-                body.magnet_or_torrent.strip(),
-                save_path=app_settings.download_dir,
-                upload_limit_kbps=app_settings.upload_limit_kbps,
+            task_id = await push_download(
+                db,
+                app_settings,
+                raw_title=body.raw_title,
+                target=body.magnet_or_torrent,
+                bangumi_id=body.bangumi_id,
+                episode=body.episode,
+                info_hash=body.info_hash,
+                subscription_id=body.subscription_id,
+                show_title=body.show_title,
+                season=body.season,
             )
+        except DuplicateDownload as exc:
+            raise HTTPException(status_code=409, detail="该资源已在下载列表中，已自动去重") from exc
         except DownloaderError as exc:
             raise HTTPException(status_code=502, detail=str(exc)) from exc
-
-        cursor = await db.execute(
-            """
-            INSERT INTO download_tasks (
-                subscription_id, bangumi_id, raw_title, episode,
-                magnet_or_torrent, info_hash, downloader, external_gid, status,
-                show_title, season
-            )
-            VALUES (?, ?, ?, ?, ?, ?, 'qbittorrent', ?, 'downloading', ?, ?)
-            """,
-            (
-                body.subscription_id,
-                body.bangumi_id,
-                body.raw_title.strip(),
-                body.episode,
-                body.magnet_or_torrent.strip(),
-                resolved_hash,
-                resolved_hash,
-                (body.show_title or "").strip() or None,
-                body.season,
-            ),
-        )
-        task_id = cursor.lastrowid
-        await db.commit()
 
         async with db.execute(
             """
@@ -252,7 +215,7 @@ async def pause_download(request: Request, task_id: int = Path(..., ge=1)) -> di
         if target_hash:
             app_settings = await read_app_settings(db)
             try:
-                await _build_qb(app_settings).pause(str(target_hash))
+                await download_service.build_qb(app_settings).pause(str(target_hash))
             except DownloaderError as exc:
                 raise HTTPException(status_code=502, detail=str(exc)) from exc
         await db.execute(
@@ -274,7 +237,7 @@ async def resume_download(request: Request, task_id: int = Path(..., ge=1)) -> d
         if target_hash:
             app_settings = await read_app_settings(db)
             try:
-                await _build_qb(app_settings).resume(str(target_hash))
+                await download_service.build_qb(app_settings).resume(str(target_hash))
             except DownloaderError as exc:
                 raise HTTPException(status_code=502, detail=str(exc)) from exc
         await db.execute(
@@ -300,7 +263,7 @@ async def delete_download(
         if target_hash:
             app_settings = await read_app_settings(db)
             try:
-                await _build_qb(app_settings).delete(str(target_hash), delete_files=delete_files)
+                await download_service.build_qb(app_settings).delete(str(target_hash), delete_files=delete_files)
             except DownloaderError:
                 # 即使 qB 中种子已被手动清理，仍允许从 AniPlay 记录中移除
                 pass

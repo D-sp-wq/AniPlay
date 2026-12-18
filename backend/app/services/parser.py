@@ -44,19 +44,28 @@ _SUBTITLE_PATTERNS: list[tuple[re.Pattern[str], str]] = [
 ]
 
 _SEASON_RE = re.compile(
-    r"(?:\bS(?:eason)?\s*0?(\d{1,2})\b|第([一二三四五六七八九十\d]{1,2})[季部期])",
+    r"(?:\bS(?:eason)?\s*0?(\d{1,2})\b"
+    r"|\b(\d{1,2})(?:st|nd|rd|th)\s+Season\b"
+    r"|第\s*([一二三四五六七八九十\d]{1,3})\s*[季部期])",
     re.IGNORECASE,
 )
 
 _COLLECTION_RE = re.compile(
-    r"(?:\b\d{1,3}\s*[-~～]\s*\d{1,3}\b|全\s*\d{1,3}\s*[话集話]|合集|Complete|BD[- ]?Box)",
+    r"(?:"
+    r"(?<![\d.])\d{1,3}[-~～]\d{1,3}(?![\d.])"  # 01-12（连写；“某番 2 - 05”里的 - 前后有空格，不算范围）
+    r"|[\[\(（【]\s*\d{1,3}\s*[-~～]\s*\d{1,3}\s*(?:END|Fin|完)?\s*[\]\)）】]"  # [01 - 12] / [01-12 Fin]
+    r"|\bEP?\d{1,3}\s*[-~～]\s*EP?\d{1,3}\b"  # EP01-EP12
+    r"|全\s*\d{1,3}\s*[话集話]|合集|Complete|BD[- ]?Box"
+    r")",
     re.IGNORECASE,
 )
 
 _EPISODE_PATTERNS: list[re.Pattern[str]] = [
+    # 明确写了季和集：S02E05
+    re.compile(r"\bS\d{1,2}E(\d{1,3}(?:v\d)?)\b", re.IGNORECASE),
     # 常见标准格式：- 05 / - 05v2 / [05] / [05v2]
     re.compile(r"(?:^|\s)-\s*(\d{1,3}(?:\.\d)?(?:v\d)?)\s*(?=[\[\(（\s]|$)", re.IGNORECASE),
-    re.compile(r"[\[【](\d{1,3}(?:\.\d)?(?:v\d)?)[\]】]", re.IGNORECASE),
+    re.compile(r"[\[【](\d{1,3}(?:\.\d)?(?:v\d)?)(?:\s*(?:END|Fin|完))?[\]】]", re.IGNORECASE),
     re.compile(r"\bEP?(\d{1,3}(?:\.\d)?(?:v\d)?)\b", re.IGNORECASE),
     re.compile(r"第\s*(\d{1,3}(?:\.\d)?)\s*[话集話]"),
 ]
@@ -83,16 +92,28 @@ def _match_first(patterns: list[tuple[re.Pattern[str], str]], text: str) -> str 
     return None
 
 
+def _chinese_to_int(text: str) -> int | None:
+    """一～九十九的中文数字：十二 → 12，二十 → 20，二十三 → 23。"""
+    if "十" not in text:
+        return _CHINESE_NUMS.get(text) if len(text) == 1 else None
+    tens, _, ones = text.partition("十")
+    tens_value = 1 if tens == "" else _CHINESE_NUMS.get(tens)
+    ones_value = 0 if ones == "" else _CHINESE_NUMS.get(ones)
+    if tens_value is None or ones_value is None or len(tens) > 1 or len(ones) > 1:
+        return None
+    return tens_value * 10 + ones_value
+
+
 def _parse_season(text: str) -> int:
     match = _SEASON_RE.search(text)
     if not match:
         return 1
-    raw_num = match.group(1) or match.group(2)
+    raw_num = match.group(1) or match.group(2) or match.group(3)
     if not raw_num:
         return 1
     if raw_num.isdigit():
         return max(1, int(raw_num))
-    return _CHINESE_NUMS.get(raw_num, 1)
+    return _chinese_to_int(raw_num) or 1
 
 
 def _parse_episode(text: str, is_collection: bool) -> str | None:

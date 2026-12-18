@@ -67,6 +67,8 @@ class Settings(BaseSettings):
     scheduler_enabled: bool = True
     # 每隔多少秒检查一次有没有下载完成、等待整理的任务（手机上不宜太频繁）
     organize_interval_seconds: int = Field(30, ge=5, le=3600)
+    # 每隔多少分钟检查一次追番订阅有没有新的一集（手机上不宜太频繁，资源站也不喜欢频繁请求）
+    poll_interval_minutes: int = Field(30, ge=1, le=1440)
 
     @field_validator("passcode", mode="before")
     @classmethod

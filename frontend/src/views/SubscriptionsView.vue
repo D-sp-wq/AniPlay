@@ -2,20 +2,33 @@
 <script setup>
 import { onMounted, ref } from 'vue'
 
-import { deleteSubscription, getSubscriptions, updateSubscription } from '../api'
+import {
+  checkAllSubscriptions,
+  checkSubscription,
+  deleteSubscription,
+  getSubscriptions,
+  updateSubscription,
+} from '../api'
 
 const loading = ref(true)
 const error = ref('')
 const subscriptions = ref([])
 const editingId = ref(null)
 const editForm = ref({
+  search_keyword: '',
+  source: 'all',
   subgroup_filter: '',
   resolution_filter: '',
   include_keywords: '',
   exclude_keywords: '',
   season: 1,
+  episode_offset: 0,
+  max_episode: 0,
 })
 const saving = ref(false)
+const checkingId = ref(null) // 正在检查的订阅 id；'all' 表示全部
+const checkMessages = ref({}) // { [订阅 id]: 刚刚检查的结果说明 }
+const checkAllMessage = ref('')
 
 async function loadList() {
   loading.value = true
@@ -42,11 +55,15 @@ async function toggleEnabled(sub) {
 function startEdit(sub) {
   editingId.value = sub.id
   editForm.value = {
+    search_keyword: sub.search_keyword || '',
+    source: sub.source || 'all',
     subgroup_filter: sub.subgroup_filter || '',
     resolution_filter: sub.resolution_filter || '',
     include_keywords: sub.include_keywords || '',
     exclude_keywords: sub.exclude_keywords || '',
     season: sub.season || 1,
+    episode_offset: sub.episode_offset || 0,
+    max_episode: sub.max_episode || 0,
   }
 }
 
@@ -54,7 +71,14 @@ async function saveEdit(sub) {
   saving.value = true
   error.value = ''
   try {
-    const updated = await updateSubscription(sub.id, editForm.value)
+    // 数字框被清空时是 ''，转成合法的数字再提交
+    const payload = {
+      ...editForm.value,
+      season: Math.max(1, Math.floor(Number(editForm.value.season)) || 1),
+      episode_offset: Math.max(0, Math.floor(Number(editForm.value.episode_offset)) || 0),
+      max_episode: Math.max(0, Math.floor(Number(editForm.value.max_episode)) || 0),
+    }
+    const updated = await updateSubscription(sub.id, payload)
     const idx = subscriptions.value.findIndex((s) => s.id === sub.id)
     if (idx !== -1) subscriptions.value[idx] = updated
     editingId.value = null
@@ -62,6 +86,48 @@ async function saveEdit(sub) {
     error.value = e.message
   } finally {
     saving.value = false
+  }
+}
+
+// 把数据库里的 UTC 时间（2026-12-18 08:55:30）显示成本地时间
+function formatTime(value) {
+  if (!value) return ''
+  const date = new Date(value.replace(' ', 'T') + 'Z')
+  if (Number.isNaN(date.getTime())) return value
+  return date.toLocaleString([], { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })
+}
+
+async function checkNow(sub) {
+  if (checkingId.value) return
+  checkingId.value = sub.id
+  error.value = ''
+  try {
+    const result = await checkSubscription(sub.id)
+    checkMessages.value = { ...checkMessages.value, [sub.id]: result.message }
+    await loadList()
+  } catch (e) {
+    error.value = e.message
+  } finally {
+    checkingId.value = null
+  }
+}
+
+async function checkAll() {
+  if (checkingId.value) return
+  checkingId.value = 'all'
+  error.value = ''
+  checkAllMessage.value = ''
+  try {
+    const result = await checkAllSubscriptions()
+    checkAllMessage.value = `已检查 ${result.checked} 部，新推送 ${result.downloaded} 集下载${
+      result.errors ? `，${result.errors} 部出错（见各卡片说明）` : ''
+    }`
+    checkMessages.value = {}
+    await loadList()
+  } catch (e) {
+    error.value = e.message
+  } finally {
+    checkingId.value = null
   }
 }
 
@@ -86,13 +152,27 @@ onMounted(loadList)
           在番剧详情页点击「+ 一键追番」即可加入这里，支持配置偏好字幕组与清晰度规则。
         </p>
       </div>
-      <span
-        v-if="!loading"
-        class="rounded-full bg-slate-200/80 px-2.5 py-0.5 text-xs font-medium text-slate-700 dark:bg-slate-800 dark:text-slate-300"
-      >
-        共 {{ subscriptions.length }} 部
-      </span>
+      <div v-if="!loading" class="flex items-center gap-2">
+        <button
+          v-if="subscriptions.length"
+          type="button"
+          :disabled="checkingId !== null"
+          class="rounded-lg border border-slate-200 px-3 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-60 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
+          @click="checkAll"
+        >
+          {{ checkingId === 'all' ? '检查中…' : '立即检查全部' }}
+        </button>
+        <span
+          class="rounded-full bg-slate-200/80 px-2.5 py-0.5 text-xs font-medium text-slate-700 dark:bg-slate-800 dark:text-slate-300"
+        >
+          共 {{ subscriptions.length }} 部
+        </span>
+      </div>
     </div>
+
+    <p v-if="checkAllMessage" class="text-xs font-medium text-indigo-600 dark:text-indigo-400">
+      {{ checkAllMessage }}
+    </p>
 
     <div
       v-if="error"
@@ -170,7 +250,31 @@ onMounted(loadList)
               </span>
             </div>
 
+            <p
+              class="text-[11px] leading-relaxed"
+              :class="
+                sub.last_check_status === 'error'
+                  ? 'text-rose-600 dark:text-rose-400'
+                  : 'text-slate-500 dark:text-slate-400'
+              "
+            >
+              <template v-if="sub.last_checked_at">
+                最近检查 {{ formatTime(sub.last_checked_at) }}：{{
+                  checkMessages[sub.id] || sub.last_check_message || '完成'
+                }}
+              </template>
+              <template v-else>还没有检查过，保存后会自动检查，也可以点「立即检查」。</template>
+            </p>
+
             <div class="flex flex-wrap items-center gap-2 pt-1">
+              <button
+                type="button"
+                :disabled="checkingId !== null"
+                class="rounded-lg border border-indigo-200 px-2.5 py-1 text-xs text-indigo-700 hover:bg-indigo-50 disabled:opacity-60 dark:border-indigo-900/60 dark:text-indigo-300 dark:hover:bg-indigo-950/40"
+                @click="checkNow(sub)"
+              >
+                {{ checkingId === sub.id ? '检查中…' : '立即检查' }}
+              </button>
               <button
                 type="button"
                 class="rounded-lg border border-slate-200 px-2.5 py-1 text-xs text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
@@ -196,7 +300,57 @@ onMounted(loadList)
           @submit.prevent="saveEdit(sub)"
         >
           <label class="space-y-1">
-            <span class="text-slate-500 dark:text-slate-400">偏好字幕组</span>
+            <span class="text-slate-500 dark:text-slate-400">搜索关键词（留空用番名）</span>
+            <input
+              v-model="editForm.search_keyword"
+              type="text"
+              :placeholder="sub.title"
+              class="w-full rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 dark:border-slate-700 dark:bg-slate-950"
+            />
+          </label>
+          <label class="space-y-1">
+            <span class="text-slate-500 dark:text-slate-400">资源站</span>
+            <select
+              v-model="editForm.source"
+              class="w-full rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 dark:border-slate-700 dark:bg-slate-950"
+            >
+              <option value="all">全部（Mikan + DMHY）</option>
+              <option value="mikan">仅 Mikan</option>
+              <option value="dmhy">仅 DMHY</option>
+            </select>
+          </label>
+          <label class="space-y-1">
+            <span class="text-slate-500 dark:text-slate-400">季度（资源标题里的季度要一致）</span>
+            <input
+              v-model.number="editForm.season"
+              type="number"
+              min="1"
+              max="99"
+              class="w-full rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 dark:border-slate-700 dark:bg-slate-950"
+            />
+          </label>
+          <label class="space-y-1">
+            <span class="text-slate-500 dark:text-slate-400">本季总话数（0 不限制；超过的集数不自动下载）</span>
+            <input
+              v-model.number="editForm.max_episode"
+              type="number"
+              min="0"
+              max="999"
+              class="w-full rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 dark:border-slate-700 dark:bg-slate-950"
+            />
+          </label>
+          <label class="space-y-1">
+            <span class="text-slate-500 dark:text-slate-400">集数偏移（连续编号的续作填前作总集数，如 28）</span>
+            <input
+              v-model.number="editForm.episode_offset"
+              type="number"
+              min="0"
+              max="999"
+              class="w-full rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 dark:border-slate-700 dark:bg-slate-950"
+            />
+          </label>
+          <label class="space-y-1">
+            <span class="text-slate-500 dark:text-slate-400">偏好字幕组（可写多个，逗号隔开）</span>
             <input
               v-model="editForm.subgroup_filter"
               type="text"
@@ -205,7 +359,7 @@ onMounted(loadList)
             />
           </label>
           <label class="space-y-1">
-            <span class="text-slate-500 dark:text-slate-400">偏好清晰度</span>
+            <span class="text-slate-500 dark:text-slate-400">偏好清晰度（可写多个）</span>
             <input
               v-model="editForm.resolution_filter"
               type="text"
@@ -231,6 +385,9 @@ onMounted(loadList)
               class="w-full rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 dark:border-slate-700 dark:bg-slate-950"
             />
           </label>
+          <p class="text-slate-500 dark:text-slate-400 sm:col-span-2">
+            改完规则后，下次检查只会下载当前最新的一集，不会补下旧集数。每集只会下载一次，同一集不同字幕组的版本按偏好顺序选一个。
+          </p>
           <div class="flex items-center gap-2 sm:col-span-2">
             <button
               type="submit"

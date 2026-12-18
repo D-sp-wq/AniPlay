@@ -9,6 +9,7 @@ import asyncio
 import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import uvicorn
@@ -36,6 +37,7 @@ from app.routers.auth import extract_bearer_token
 from app.services.auth import AuthManager
 from app.services.bangumi import RefreshGuard
 from app.services.organize_service import auto_organize_job
+from app.services.subscription_service import poll_job
 
 logger = logging.getLogger("aniplay")
 
@@ -67,8 +69,23 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 max_instances=1,  # 上一次还没跑完就不再启动新的
                 coalesce=True,
             )
+            scheduler.add_job(
+                poll_job,
+                "interval",
+                minutes=settings.poll_interval_minutes,
+                kwargs={"app": app},
+                id="poll-subscriptions",
+                max_instances=1,
+                coalesce=True,
+                # 启动一分钟后先查一次，之后按间隔查
+                next_run_time=datetime.now(timezone.utc) + timedelta(seconds=60),
+            )
             scheduler.start()
-            logger.info("后台任务已启动：每 %d 秒检查一次待整理的下载", settings.organize_interval_seconds)
+            logger.info(
+                "后台任务已启动：每 %d 秒检查待整理的下载，每 %d 分钟检查追番订阅",
+                settings.organize_interval_seconds,
+                settings.poll_interval_minutes,
+            )
         app.state.scheduler = scheduler
         try:
             yield
@@ -117,6 +134,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.settings = settings
     # 同一时间只允许一个整理在运行（定时任务和手动点击不会同时搬文件）
     app.state.organize_lock = asyncio.Lock()
+    # 同一时间只允许一个订阅检查在运行（定时任务和手动点击不会重复推送）
+    app.state.poll_lock = asyncio.Lock()
     app.state.scheduler = None
     # 防止重复请求 Bangumi：同时只刷新一次，失败后短时间内不反复重试
     app.state.calendar_guard = RefreshGuard()

@@ -1,9 +1,16 @@
 """追番订阅管理接口。"""
 
+from typing import Literal
+
 from fastapi import APIRouter, HTTPException, Path, Request
 from pydantic import BaseModel, Field
 
 from app.database import connect
+from app.services.subscription_service import (
+    SubscriptionNotFound,
+    poll_all_subscriptions,
+    poll_subscription,
+)
 
 router = APIRouter(prefix="/api/subscriptions", tags=["subscriptions"])
 
@@ -12,24 +19,31 @@ class SubscriptionCreate(BaseModel):
     bangumi_id: int = Field(..., ge=1)
     title: str = Field(..., min_length=1, max_length=200)
     poster_url: str | None = None
-    source: str = "mikan"
+    source: Literal["all", "mikan", "dmhy"] = "all"
     rss_url: str = ""
+    search_keyword: str = Field("", max_length=200)
     subgroup_filter: str = ""
     resolution_filter: str = ""
     include_keywords: str = ""
     exclude_keywords: str = ""
     save_dir: str = ""
     season: int = Field(1, ge=1, le=99)
+    episode_offset: int = Field(0, ge=0, le=999)
+    max_episode: int = Field(0, ge=0, le=999)
     enabled: bool = True
 
 
 class SubscriptionUpdate(BaseModel):
+    source: Literal["all", "mikan", "dmhy"] | None = None
+    search_keyword: str | None = Field(default=None, max_length=200)
     subgroup_filter: str | None = None
     resolution_filter: str | None = None
     include_keywords: str | None = None
     exclude_keywords: str | None = None
     save_dir: str | None = None
     season: int | None = Field(default=None, ge=1, le=99)
+    episode_offset: int | None = Field(default=None, ge=0, le=999)
+    max_episode: int | None = Field(default=None, ge=0, le=999)
     enabled: bool | None = None
 
 
@@ -46,8 +60,13 @@ class SubscriptionItem(BaseModel):
     exclude_keywords: str
     save_dir: str
     season: int
+    episode_offset: int = 0
+    max_episode: int = 0
     enabled: bool
+    search_keyword: str = ""
     last_checked_at: str | None
+    last_check_status: str | None = None  # ok / error
+    last_check_message: str | None = None
     created_at: str
 
 
@@ -65,8 +84,13 @@ def _row_to_item(row) -> SubscriptionItem:
         exclude_keywords=str(row["exclude_keywords"]),
         save_dir=str(row["save_dir"]),
         season=int(row["season"]),
+        episode_offset=int(row["episode_offset"]),
+        max_episode=int(row["max_episode"]),
         enabled=bool(row["enabled"]),
+        search_keyword=str(row["search_keyword"]),
         last_checked_at=row["last_checked_at"],
+        last_check_status=row["last_check_status"],
+        last_check_message=row["last_check_message"],
         created_at=str(row["created_at"]),
     )
 
@@ -99,15 +123,16 @@ async def create_subscription(
             INSERT INTO subscriptions (
                 bangumi_id, title, poster_url, source, rss_url,
                 subgroup_filter, resolution_filter, include_keywords,
-                exclude_keywords, save_dir, season, enabled
+                exclude_keywords, save_dir, season, enabled, search_keyword,
+                episode_offset, max_episode
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 body.bangumi_id,
                 body.title.strip(),
                 body.poster_url,
-                body.source.strip() or "mikan",
+                body.source,
                 body.rss_url.strip(),
                 body.subgroup_filter.strip(),
                 body.resolution_filter.strip(),
@@ -116,6 +141,9 @@ async def create_subscription(
                 body.save_dir.strip(),
                 body.season,
                 1 if body.enabled else 0,
+                body.search_keyword.strip(),
+                body.episode_offset,
+                body.max_episode,
             ),
         )
         sub_id = cursor.lastrowid
@@ -143,6 +171,10 @@ async def update_subscription(
             raise HTTPException(status_code=404, detail="追番订阅不存在")
 
         updates: dict[str, object] = {}
+        if body.source is not None:
+            updates["source"] = body.source
+        if body.search_keyword is not None:
+            updates["search_keyword"] = body.search_keyword.strip()
         if body.subgroup_filter is not None:
             updates["subgroup_filter"] = body.subgroup_filter.strip()
         if body.resolution_filter is not None:
@@ -155,9 +187,22 @@ async def update_subscription(
             updates["save_dir"] = body.save_dir.strip()
         if body.season is not None:
             updates["season"] = body.season
+        if body.episode_offset is not None:
+            updates["episode_offset"] = body.episode_offset
+        if body.max_episode is not None:
+            updates["max_episode"] = body.max_episode
         if body.enabled is not None:
             updates["enabled"] = 1 if body.enabled else 0
 
+        # 规则、关键词、来源、季度或集数设置真的变了：已处理过的记录保留（不会重复下载），
+        # 但下次检查重新按“第一次”处理，只下当前最新一集，不会补下所有旧集。
+        # 保存时没改动的内容不算（前端会把整个表单发过来）。
+        rule_fields = (
+            "source", "search_keyword", "subgroup_filter", "resolution_filter",
+            "include_keywords", "exclude_keywords", "season", "episode_offset", "max_episode",
+        )
+        if any(k in updates and updates[k] != existing[k] for k in rule_fields):
+            updates["baseline_done"] = 0
         if updates:
             set_clause = ", ".join(f"{k} = ?" for k in updates)
             await db.execute(
@@ -187,3 +232,42 @@ async def delete_subscription(
     finally:
         await db.close()
     return {"status": "deleted"}
+
+
+class CheckResponse(BaseModel):
+    status: str  # ok / error
+    message: str
+    downloaded: list[str] = []
+    found: int = 0
+    matched: int = 0
+
+
+class CheckAllResponse(BaseModel):
+    checked: int
+    downloaded: int
+    errors: int
+
+
+@router.post("/check-all", response_model=CheckAllResponse, summary="立即检查所有追番订阅")
+async def check_all_subscriptions(request: Request) -> CheckAllResponse:
+    outcomes = await poll_all_subscriptions(request.app, pause_seconds=0)
+    return CheckAllResponse(
+        checked=len(outcomes),
+        downloaded=sum(len(o.downloaded) for o in outcomes),
+        errors=sum(1 for o in outcomes if o.status == "error"),
+    )
+
+
+@router.post("/{sub_id}/check", response_model=CheckResponse, summary="立即检查这个订阅有没有新集")
+async def check_subscription(request: Request, sub_id: int = Path(..., ge=1)) -> CheckResponse:
+    try:
+        outcome = await poll_subscription(request.app, sub_id)
+    except SubscriptionNotFound as exc:
+        raise HTTPException(status_code=404, detail="追番订阅不存在") from exc
+    return CheckResponse(
+        status=outcome.status,
+        message=outcome.message,
+        downloaded=outcome.downloaded,
+        found=outcome.found,
+        matched=outcome.matched,
+    )
