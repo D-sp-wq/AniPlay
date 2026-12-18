@@ -19,7 +19,11 @@ from typing import Any
 import aiosqlite
 
 from app.database import connect
-from app.services.download_service import DuplicateDownload, push_download
+from app.services.download_service import (
+    DuplicateDownload,
+    InvalidDownloadTarget,
+    push_download,
+)
 from app.services.downloaders import DownloaderError, TorrentRejected
 from app.services.settings_store import read_app_settings
 from app.services.sources import search_resources
@@ -219,7 +223,7 @@ async def _poll_locked(app: Any, sub_id: int) -> PollOutcome:
                 # 已经在下载列表里了，只需要记一笔避免以后再考虑它
                 await _remember(db, sub_id, rules, [item], "downloaded")
                 await db.commit()
-            except TorrentRejected as exc:
+            except (TorrentRejected, InvalidDownloadTarget) as exc:
                 # 下载器拒绝了这一个种子：记成“失败”，以后不再试它，但不占用这一集
                 # （同一集的其他版本下次还可以试），然后继续处理后面的集数
                 logger.warning("订阅 %s：%s 被 qBittorrent 拒绝：%s", title, item.title, exc)

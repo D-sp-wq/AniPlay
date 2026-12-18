@@ -3,6 +3,8 @@
 密码等敏感字段不会在对外返回模型中明文暴露，只返回是否已设置（qb_password_set）。
 """
 
+from pathlib import PurePosixPath, PureWindowsPath
+
 import aiosqlite
 from pydantic import BaseModel, Field, field_validator
 
@@ -62,12 +64,33 @@ class AppSettingsUpdate(BaseModel):
     jellyfin_api_key: str | None = None
     clear_jellyfin_api_key: bool = False
 
+    @field_validator("download_dir", "media_dir")
+    @classmethod
+    def _check_dir(cls, value: str | None) -> str | None:
+        if value is None or value.strip() == "":
+            return None
+        return validate_dir_setting(value)
+
     @field_validator("rename_template")
     @classmethod
     def _check_template(cls, value: str | None) -> str | None:
         if value is None or value.strip() == "":
             return None  # 留空表示不修改
         return validate_name_template(value)
+
+
+def validate_dir_setting(value: str) -> str:
+    """目录设置必须是绝对路径，且不能是根目录或含 ..（避免文件被整理到意想不到的地方）。"""
+    cleaned = value.strip()
+    posix = PurePosixPath(cleaned)
+    windows = PureWindowsPath(cleaned)
+    if not (posix.is_absolute() or windows.is_absolute()):
+        raise ValueError("目录必须是完整路径（以 / 开头，Windows 如 D:\\Media）")
+    if ".." in posix.parts or ".." in windows.parts:
+        raise ValueError("目录里不能包含 ..")
+    if cleaned in ("/", "\\") or (windows.drive and windows.parts == (windows.drive + "\\",)):
+        raise ValueError("不能把根目录当作下载或媒体库目录")
+    return cleaned
 
 
 def _stored_template(value: str) -> str:

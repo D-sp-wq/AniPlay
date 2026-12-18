@@ -1,5 +1,7 @@
 """资源站适配器基类与公共数据结构。"""
 
+import base64
+import binascii
 import re
 from abc import ABC, abstractmethod
 
@@ -35,12 +37,27 @@ class ResourceSearchResponse(BaseModel):
     resolutions: list[str] = []
 
 
+def normalize_info_hash(value: str | None) -> str | None:
+    """把 40 位十六进制或 32 位 base32 的哈希统一成 40 位小写十六进制；格式不对返回 None。"""
+    if not value:
+        return None
+    value = value.strip()
+    if re.fullmatch(r"[0-9a-fA-F]{40}", value):
+        return value.lower()
+    if re.fullmatch(r"[A-Za-z2-7]{32}", value):
+        try:
+            return base64.b32decode(value.upper()).hex()
+        except (binascii.Error, ValueError):
+            return None
+    return None
+
+
 def extract_info_hash(magnet: str | None = None, torrent_url: str | None = None) -> str | None:
     """从磁力链接或 .torrent 地址中提取标准小写 info_hash（用于去重）。"""
     if magnet:
         match = _MAGNET_BTIH_RE.search(magnet)
         if match:
-            return match.group(1).lower()
+            return normalize_info_hash(match.group(1))
     if torrent_url:
         match = _URL_HASH_RE.search(torrent_url)
         if match:

@@ -63,9 +63,13 @@ async def test_qb_api(
     qb_username = (
         (body.qb_username.strip() if body and body.qb_username else "") or saved.qb_username
     )
-    qb_password = (
-        body.qb_password if body and body.qb_password else saved.qb_password
-    )
+    if body and body.qb_password:
+        qb_password = body.qb_password
+    elif qb_url == saved.qb_url and qb_username == saved.qb_username:
+        qb_password = saved.qb_password
+    else:
+        # 地址或用户名换了：不能把已保存的密码发给一个新地址（否则任何人都能借此套出密码）
+        qb_password = ""
 
     qb = QBittorrentDownloader(base_url=qb_url, username=qb_username, password=qb_password)
     try:

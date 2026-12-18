@@ -7,8 +7,12 @@ from pydantic import BaseModel, Field
 
 from app.database import connect
 from app.services import download_service
-from app.services.download_service import DuplicateDownload, push_download
-from app.services.downloaders import DownloaderError, TorrentStatus
+from app.services.download_service import (
+    DuplicateDownload,
+    InvalidDownloadTarget,
+    push_download,
+)
+from app.services.downloaders import DownloaderError, TorrentRejected, TorrentStatus
 from app.services.organize_service import TaskNotFound, organize_task
 from app.services.settings_store import read_app_settings
 
@@ -174,6 +178,10 @@ async def create_download(request: Request, body: CreateDownloadRequest) -> Down
             )
         except DuplicateDownload as exc:
             raise HTTPException(status_code=409, detail="该资源已在下载列表中，已自动去重") from exc
+        except InvalidDownloadTarget as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        except TorrentRejected as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
         except DownloaderError as exc:
             raise HTTPException(status_code=502, detail=str(exc)) from exc
 

@@ -195,3 +195,25 @@ def test_task_missing_from_qb_is_reported_failed_not_stuck_downloading(tmp_path,
         items = {i["raw_title"]: i for i in client.get("/api/downloads").json()["items"]}
         assert items["old"]["status"] == "failed" and "qBittorrent" in items["old"]["error_message"]
         assert items["fresh"]["status"] == "downloading"
+
+
+def test_settings_validation_and_password_not_sent_to_new_url(tmp_path, monkeypatch):
+    app = main_module.create_app(Settings(data_dir=tmp_path))
+    sent: list[tuple[str, str]] = []
+
+    async def fake_test(self):
+        sent.append((self.base_url, self.password))
+        return "v5"
+
+    monkeypatch.setattr(QBittorrentDownloader, "test_connection", fake_test)
+    with TestClient(app) as client:
+        assert client.put("/api/settings", json={"qb_password": "s3cret"}).status_code == 200
+        # 目录必须是安全的完整路径
+        for bad in ["relative/dir", "/", "/media/../etc", "C:\\"]:
+            assert client.put("/api/settings", json={"media_dir": bad}).status_code == 422, bad
+        assert client.put("/api/settings", json={"media_dir": "/media/Anime2"}).status_code == 200
+        # 用保存的地址测试：用已保存的密码；换成别的地址：绝不能带上已保存的密码
+        client.post("/api/settings/test-qb", json={})
+        client.post("/api/settings/test-qb", json={"qb_url": "http://attacker.example:9999"})
+        assert sent[0][1] == "s3cret"
+        assert sent[1] == ("http://attacker.example:9999", "")

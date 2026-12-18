@@ -177,7 +177,60 @@ async def test_fetch_torrent_file_errors_and_validation():
         return httpx.Response(404)
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
-        assert await fetch_torrent_file(client, "http://x/ok") == b"d4:infod4:name1:aee"
-        for path, text in [("/html", "不是有效的种子"), ("/slow", "超时"), ("/missing", "失败")]:
+        assert await fetch_torrent_file(client, "http://example.com/ok") == b"d4:infod4:name1:aee"
+        for path, text in [("/html", "不是有效的种子"), ("/slow", "超时"), ("/missing", "已失效")]:
             with pytest.raises(DownloaderError, match=text):
-                await fetch_torrent_file(client, f"http://x{path}")
+                await fetch_torrent_file(client, f"http://example.com{path}")
+
+
+async def test_fetch_torrent_file_blocks_local_addresses_and_checks_redirects():
+    """SSRF：不能让服务器去访问本机或局域网里的服务，重定向的每一跳也要检查。"""
+    from app.services.download_service import TorrentRejected, fetch_torrent_file
+
+    hits: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        hits.append(str(request.url))
+        if request.url.host == "example.com":
+            return httpx.Response(302, headers={"location": "http://192.168.0.1/admin"})
+        return httpx.Response(200, content=b"d4:infode")
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        for bad in ["http://127.0.0.1:8081/x", "http://localhost/x", "http://192.168.1.100:8001/x", "http://nas.local/x", "http://[::1]/x", "file:///etc/passwd", "ftp://example.com/x"]:
+            with pytest.raises(TorrentRejected):
+                await fetch_torrent_file(client, bad)
+        assert hits == []  # 一次请求都没发出去
+        with pytest.raises(TorrentRejected):  # 公网地址重定向到局域网
+            await fetch_torrent_file(client, "http://example.com/redirect")
+        assert hits == ["http://example.com/redirect"]
+
+
+async def test_fetch_torrent_file_stops_oversized_downloads():
+    from app.services.download_service import TorrentRejected, fetch_torrent_file
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, content=b"d" + b"0" * (6 * 1024 * 1024))
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        with pytest.raises(TorrentRejected, match="太大"):
+            await fetch_torrent_file(client, "http://example.com/big")
+
+
+def test_info_hash_normalisation_and_target_validation():
+    from app.services.download_service import InvalidDownloadTarget, validate_target
+    from app.services.sources.base import extract_info_hash, normalize_info_hash
+
+    hex_hash = "3e16f5e5ac7ce26ac3fb1ec73c212eee897df81c"
+    assert normalize_info_hash(hex_hash.upper()) == hex_hash
+    # DMHY 的 base32 哈希换成十六进制，才能和 qBittorrent、Mikan 的哈希对上
+    import base64
+
+    b32 = base64.b32encode(bytes.fromhex(hex_hash)).decode()
+    assert normalize_info_hash(b32) == hex_hash
+    assert extract_info_hash(magnet=f"magnet:?xt=urn:btih:{b32}") == hex_hash
+    for bad in ["all", "a|b", "abc", "z" * 40, ""]:
+        assert normalize_info_hash(bad) is None
+    assert validate_target("magnet:?xt=urn:btih:" + hex_hash).startswith("magnet:")
+    for bad in ["/etc/passwd", "magnet:?xt=a\nhttp://x", "C:\\a.torrent", "http://127.0.0.1/a.torrent"]:
+        with pytest.raises(InvalidDownloadTarget):
+            validate_target(bad)

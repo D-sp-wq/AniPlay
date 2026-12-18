@@ -6,6 +6,7 @@
 """
 
 import asyncio
+from urllib.parse import urlsplit
 import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -126,9 +127,29 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             )
         return await call_next(request)
 
+    # 跨站保护：别的网站里的脚本不能借你的浏览器去操控 AniPlay（开放模式下尤其重要）
+    allowed_origins = {"http://127.0.0.1:5173", "http://localhost:5173"} | {
+        o.strip().rstrip("/") for o in settings.cors_origins.split(",") if o.strip()
+    }
+
+    @app.middleware("http")
+    async def block_cross_site_writes(request: Request, call_next):
+        origin = request.headers.get("origin")
+        if (
+            origin
+            and request.method in ("POST", "PUT", "PATCH", "DELETE")
+            and origin.rstrip("/") not in allowed_origins
+            and urlsplit(origin).netloc != request.headers.get("host", "")
+        ):
+            return JSONResponse(
+                status_code=403,
+                content={"detail": "不允许来自其他网站的请求", "code": "bad_origin"},
+            )
+        return await call_next(request)
+
     app.add_middleware(
         CORSMiddleware,
-        allow_origins=["*"],
+        allow_origins=sorted(allowed_origins),
         allow_methods=["*"],
         allow_headers=["*"],
     )

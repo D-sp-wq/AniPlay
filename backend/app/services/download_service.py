@@ -6,9 +6,14 @@
 import aiosqlite
 import httpx
 
-from app.services.downloaders import DownloaderError, QBittorrentDownloader
+from app.services.downloaders import DownloaderError, QBittorrentDownloader, TorrentRejected
 from app.services.settings_store import AppSettingsInternal
-from app.services.sources.base import extract_info_hash
+from app.services.net_safety import UnsafeUrl, ensure_public_http_url
+from app.services.sources.base import extract_info_hash, normalize_info_hash
+
+
+class InvalidDownloadTarget(ValueError):
+    """推送的链接或哈希格式不对，message 可直接显示给用户。"""
 
 
 class DuplicateDownload(Exception):
@@ -27,18 +32,60 @@ MAX_TORRENT_BYTES = 5 * 1024 * 1024
 
 
 async def fetch_torrent_file(client: httpx.AsyncClient, url: str) -> bytes:
-    """用 AniPlay 自己的网络（带代理）下载 .torrent 文件。失败抛 DownloaderError。"""
+    """用 AniPlay 自己的网络（带代理）下载 .torrent 文件。失败抛 DownloaderError。
+
+    只允许公网 http(s) 地址，重定向最多 3 次且每一跳都重新检查，下载超过上限就中止。
+    """
+    current = url
     try:
-        resp = await client.get(url, timeout=30.0, follow_redirects=True)
-        resp.raise_for_status()
+        for _ in range(4):
+            try:
+                current = ensure_public_http_url(current)
+            except UnsafeUrl as exc:
+                raise TorrentRejected(str(exc)) from exc
+            async with client.stream("GET", current, timeout=30.0, follow_redirects=False) as resp:
+                if resp.is_redirect and resp.headers.get("location"):
+                    current = str(resp.url.join(resp.headers["location"]))
+                    continue
+                resp.raise_for_status()
+                chunks: list[bytes] = []
+                total = 0
+                async for chunk in resp.aiter_bytes():
+                    total += len(chunk)
+                    if total > MAX_TORRENT_BYTES:
+                        raise TorrentRejected("资源站返回的文件太大，不像种子文件（链接可能已失效）")
+                    chunks.append(chunk)
+                content = b"".join(chunks)
+            if not content.startswith(b"d"):
+                raise TorrentRejected("资源站返回的不是有效的种子文件（链接可能已失效）")
+            return content
+        raise TorrentRejected("种子地址重定向次数太多")
+    except httpx.HTTPStatusError as exc:
+        code = exc.response.status_code
+        if 400 <= code < 500 and code not in (408, 429):
+            # 链接本身失效（404 等）：换个时间再试也没用，按“被拒绝”处理，不阻塞后面的集数
+            raise TorrentRejected(f"种子链接已失效（HTTP {code}）") from exc
+        raise DownloaderError(f"资源站暂时不可用（HTTP {code}），稍后会重试") from exc
     except httpx.TimeoutException as exc:
         raise DownloaderError("下载种子文件超时（资源站可能需要代理，请检查网络设置）") from exc
     except httpx.HTTPError as exc:
         raise DownloaderError(f"下载种子文件失败：{exc.__class__.__name__}（资源站可能连不上）") from exc
-    content = resp.content
-    if len(content) > MAX_TORRENT_BYTES or not content.startswith(b"d"):
-        raise DownloaderError("资源站返回的不是有效的种子文件（链接可能已失效）")
-    return content
+
+
+def validate_target(target: str) -> str:
+    """推送目标只能是一行 magnet 链接或 http(s) 地址（不能是本机路径，也不能夹带换行）。"""
+    target = target.strip()
+    if not target or "\n" in target or "\r" in target:
+        raise InvalidDownloadTarget("下载链接不能为空，也不能有多行")
+    lowered = target.lower()
+    if lowered.startswith("magnet:?"):
+        return target
+    if lowered.startswith(("http://", "https://")):
+        try:
+            return ensure_public_http_url(target)
+        except UnsafeUrl as exc:
+            raise InvalidDownloadTarget(str(exc)) from exc
+    raise InvalidDownloadTarget("下载链接必须是 magnet 磁力链接或 http(s) 种子地址")
 
 
 async def push_download(
@@ -59,12 +106,13 @@ async def push_download(
 
     已经下过返回 DuplicateDownload；qBittorrent 出错时抛出 DownloaderError（此时不会写数据库）。
     """
-    target = target.strip()
-    resolved_hash = (
-        info_hash.strip().lower()
-        if info_hash and info_hash.strip()
-        else extract_info_hash(magnet=target, torrent_url=target)
-    )
+    target = validate_target(target)
+    if info_hash and info_hash.strip():
+        resolved_hash = normalize_info_hash(info_hash)
+        if resolved_hash is None:
+            raise InvalidDownloadTarget("info_hash 必须是 40 位十六进制（或 32 位 base32）")
+    else:
+        resolved_hash = extract_info_hash(magnet=target, torrent_url=target)
     if resolved_hash:
         async with db.execute(
             "SELECT id FROM download_tasks WHERE info_hash = ?", (resolved_hash,)

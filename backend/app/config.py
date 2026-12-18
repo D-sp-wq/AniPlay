@@ -63,6 +63,10 @@ class Settings(BaseSettings):
     # 仅用于开发和自动测试：设为 true 会关闭口令校验。正常使用请保持 false
     auth_disabled: bool = False
 
+    # 额外允许跨站访问 API 的网页地址，逗号分隔，例如 http://192.168.0.2:5173。
+    # 默认只有页面和接口同源（手机自带的网页、桌面端）以及本机开发服务器能用。
+    cors_origins: str = ""
+
     # 后台定时任务（目前用于下载完成后自动整理）。测试或调试时可关闭
     scheduler_enabled: bool = True
     # 每隔多少秒检查一次有没有下载完成、等待整理的任务（手机上不宜太频繁）

@@ -247,7 +247,7 @@ def test_frontend_files_and_cors_preflight_stay_public(tmp_path):
         preflight = client.options(
             "/api/downloads",
             headers={
-                "Origin": "http://192.168.0.2:5173",
+                "Origin": "http://127.0.0.1:5173",
                 "Access-Control-Request-Method": "GET",
                 "Access-Control-Request-Headers": "authorization",
             },
@@ -255,9 +255,9 @@ def test_frontend_files_and_cors_preflight_stay_public(tmp_path):
         assert preflight.status_code == 200
 
         # 401 响应也带跨域头，前端才能读到错误信息
-        denied = client.get("/api/downloads", headers={"Origin": "http://192.168.0.2:5173"})
+        denied = client.get("/api/downloads", headers={"Origin": "http://127.0.0.1:5173"})
         assert denied.status_code == 401
-        assert denied.headers.get("access-control-allow-origin") == "*"
+        assert denied.headers.get("access-control-allow-origin") == "http://127.0.0.1:5173"
 
 
 def test_auth_disabled_flag_skips_checks(tmp_path):
@@ -290,3 +290,20 @@ def test_passcode_can_be_set_after_skipping_and_then_locks(tmp_path):
         assert client.get("/api/downloads", headers=bearer(token)).status_code == 200
         # 已有口令后不能再跳过
         assert client.post("/api/auth/skip").status_code == 409
+
+
+def test_other_websites_cannot_write_but_same_origin_and_extra_origins_can(tmp_path):
+    app, _ = make_app(tmp_path, cors_origins="http://192.168.0.2:5173")
+    with TestClient(app, base_url="http://phone.lan:8001") as client:
+        token = setup_token(client)
+        auth = bearer(token)
+        evil = {**auth, "Origin": "http://evil.example"}
+        assert client.post("/api/auth/skip", headers=evil).status_code == 403
+        assert client.put("/api/settings", json={"auto_organize": False}, headers=evil).json()["code"] == "bad_origin"
+        # 同源（页面就是手机自己提供的）和白名单里的来源正常
+        same = {**auth, "Origin": "http://phone.lan:8001"}
+        assert client.put("/api/settings", json={"auto_organize": False}, headers=same).status_code == 200
+        extra = {**auth, "Origin": "http://192.168.0.2:5173"}
+        assert client.put("/api/settings", json={"auto_organize": True}, headers=extra).status_code == 200
+        # 读取不受这条限制（浏览器自己会因为没有跨域头而读不到内容）；没有 Origin 的工具（curl、桌面端）也正常
+        assert client.get("/api/settings", headers={**auth, "Origin": "http://evil.example"}).status_code == 200
