@@ -43,7 +43,10 @@
         "dir"
       ],
       "identity": null,
-      "category": "public.app-category.entertainment"
+      "category": "public.app-category.entertainment",
+      "extendInfo": {
+        "NSLocalNetworkUsageDescription": "AniPlay 需要连接局域网里的手机（番剧下载服务）。"
+      }
     },
     "win": {
       "target": [

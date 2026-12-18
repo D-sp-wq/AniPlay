@@ -141,6 +141,32 @@ function resolveRendererEntry() {
   return path.join(__dirname, '..', 'frontend', 'dist', 'index.html')
 }
 
+function waitingPage(url, reason) {
+  const safeUrl = url.replace(/[<>&"]/g, '')
+  const safeReason = String(reason || '').replace(/[<>&"]/g, '')
+  const html = `<!doctype html><meta charset="utf-8"><title>AniPlay</title>
+<body style="font-family:-apple-system,sans-serif;display:flex;height:100vh;margin:0;align-items:center;justify-content:center;background:#f8fafc;color:#334155">
+<div style="text-align:center;max-width:420px"><h2>正在连接 AniPlay…</h2>
+<p>连不上 ${safeUrl}<br>请确认手机已开机、和电脑在同一个 Wi-Fi（或已打开 Tailscale）。<br>这个页面每 3 秒自动重试。</p>
+<p style="color:#94a3b8;font-size:12px">${safeReason}</p></div></body>`
+  return 'data:text/html;charset=utf-8,' + encodeURIComponent(html)
+}
+
+function loadRemote(win, url) {
+  let retryTimer = null
+  win.webContents.on('did-fail-load', (_event, code, desc, failedUrl, isMainFrame) => {
+    if (!isMainFrame || code === -3) return // -3 是主动取消
+    if (failedUrl.startsWith('data:')) return
+    win.loadURL(waitingPage(url, desc))
+    clearTimeout(retryTimer)
+    retryTimer = setTimeout(() => {
+      if (!win.isDestroyed()) win.loadURL(url)
+    }, 3000)
+  })
+  win.on('closed', () => clearTimeout(retryTimer))
+  win.loadURL(url)
+}
+
 function createWindow() {
   mainWindow = new BrowserWindow({
     width: 1200,
@@ -163,8 +189,13 @@ function createWindow() {
     return { action: 'deny' }
   })
 
+  const remote = readDesktopConfig().serverUrl
   if (process.env.ANIPLAY_DESKTOP_DEV === '1') {
     mainWindow.loadURL('http://127.0.0.1:5173')
+  } else if (remote) {
+    // 直接打开远程服务（手机）自带的网页：和浏览器访问完全一样，没有跨域限制，
+    // 手机上更新后这里自动就是最新界面。连不上时显示等待页并自动重试。
+    loadRemote(mainWindow, remote)
   } else {
     mainWindow.loadFile(resolveRendererEntry())
   }

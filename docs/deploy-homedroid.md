@@ -123,7 +123,7 @@ INFO:     Uvicorn running on http://127.0.0.1:8001 (Press CTRL+C to quit)
 - **qBittorrent 不用密码**：在 qB 设置里开启「对本机客户端跳过验证」（`bypass_local_auth`）。AniPlay 和 qB 在同一台手机上，AniPlay 的 qB 密码留空即可；局域网里别的设备访问 qB 网页仍然要密码。
 - **电脑/平板直接访问手机**：在手机的 `backend/.env`（`/srv/aniplay/backend/.env`，已被 git 忽略，重新部署不会丢）写一行 `ANIPLAY_HOST=0.0.0.0`。注意 homedroid 的环境变量页面是在内存里的，改 `deploys.json` 不会生效，要用这个 `.env`。
 - **口令可以跳过**：第一次打开时有「不设口令，直接使用」按钮（开放模式），之后可在「设置 → 访问口令」里补设。
-- **Mac 桌面端直连手机**：在 `~/Library/Application Support/aniplay-desktop/config.json` 写 `{"serverUrl": "http://<手机局域网 IP>:8001"}`，桌面端就不再启动自带后端，也跳过新手引导。
+- **Mac 桌面端直连手机**：在 `~/Library/Application Support/aniplay-desktop/config.json` 写 `{"serverUrl": "http://<手机局域网 IP>:8001"}`，桌面端就不再启动自带后端，也跳过新手引导，并且直接打开手机上的网页（所以手机更新后桌面端自动是最新界面）。macOS 首次连接局域网会弹「本地网络」授权，要允许；被拒绝过则在「系统设置 → 隐私与安全性 → 本地网络」里打开 AniPlay。
 
 ## 5. 常见问题
 
