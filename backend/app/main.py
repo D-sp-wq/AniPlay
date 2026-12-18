@@ -7,6 +7,8 @@
 
 import asyncio
 import logging
+import sys
+from logging.handlers import RotatingFileHandler
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
@@ -14,6 +16,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 import uvicorn
+from pydantic import ValidationError
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.encoders import jsonable_encoder
@@ -23,6 +26,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from app import __version__
+from app.backup import backup_if_due
 from app.config import Settings, get_settings
 from app.database import init_db
 from app.http_client import create_http_client
@@ -63,6 +67,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         finally:
             app.state.job_runs["organize"] = now_iso()
 
+    async def backup_job(app: FastAPI) -> None:
+        try:
+            await asyncio.to_thread(backup_if_due, settings.db_path)
+        except Exception:  # noqa: BLE001 — 备份失败不能影响别的
+            logger.exception("定时备份出错")
+
     async def tracked_poll(app: FastAPI) -> None:
         try:
             await poll_job(app)
@@ -99,6 +109,17 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 misfire_grace_time=None,
                 # 启动一分钟后先查一次，之后按间隔查
                 next_run_time=datetime.now(timezone.utc) + timedelta(seconds=60),
+            )
+            scheduler.add_job(
+                backup_job,
+                "interval",
+                hours=6,  # 每 6 小时看一眼，超过 20 小时没备份才真的备份
+                kwargs={"app": app},
+                id="backup-db",
+                max_instances=1,
+                coalesce=True,
+                misfire_grace_time=None,
+                next_run_time=datetime.now(timezone.utc) + timedelta(seconds=120),
             )
             scheduler.start()
             logger.info(
@@ -245,12 +266,36 @@ def _mount_frontend(app: FastAPI, settings: Settings) -> None:
         return FileResponse(index_file)
 
 
+def _setup_logging(settings: Settings) -> None:
+    """日志同时输出到屏幕和数据目录下的 logs/aniplay.log（自动轮换，最多约 3MB），出问题时有据可查。"""
+    handlers: list[logging.Handler] = [logging.StreamHandler()]
+    try:
+        log_dir = settings.data_dir / "logs"
+        log_dir.mkdir(parents=True, exist_ok=True)
+        handlers.append(
+            RotatingFileHandler(log_dir / "aniplay.log", maxBytes=1_000_000, backupCount=2, encoding="utf-8")
+        )
+    except OSError:
+        pass  # 写不了日志文件就只输出到屏幕
+    logging.basicConfig(
+        level=logging.INFO,
+        format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+        handlers=handlers,
+    )
+
+
 def run() -> None:
     # 在这里（而不是导入模块时）读取配置，测试导入本模块时不会受本机 .env 影响
-    settings = get_settings()
-    logging.basicConfig(
-        level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s"
-    )
+    try:
+        settings = get_settings()
+    except ValidationError as exc:
+        # 只说哪项配置不对，不回显填的值（可能是口令）
+        print("AniPlay 的配置有问题，请检查 backend/.env 或环境变量：", file=sys.stderr)
+        for err in exc.errors():
+            name = ".".join(str(p) for p in err.get("loc", ())) or "配置"
+            print(f"  - {name}：{str(err.get('msg', '')).removeprefix('Value error, ')}", file=sys.stderr)
+        raise SystemExit(2) from None
+    _setup_logging(settings)
     if settings.host not in ("127.0.0.1", "localhost", "::1"):
         logger.warning(
             "服务正在监听 %s，局域网内其他设备可以访问。接口受访问口令保护，"

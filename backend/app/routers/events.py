@@ -13,6 +13,7 @@ from app.services import download_service
 from app.services.downloaders import DownloaderError
 from app.services.jellyfin import JellyfinClient, JellyfinError
 from app.services.settings_store import read_app_settings
+from app.backup import backup_database, last_backup_time
 from app.timeutil import iso_utc
 
 router = APIRouter(prefix="/api", tags=["status"])
@@ -99,6 +100,7 @@ class StatusResponse(BaseModel):
     subscriptions: int
     active_downloads: int
     needs_attention: int  # 整理失败、下载失败的任务数量
+    last_backup_at: str | None = None
 
 
 async def _qb_state(settings) -> ServiceState:
@@ -171,4 +173,23 @@ async def status(request: Request) -> StatusResponse:
         subscriptions=subs,
         active_downloads=active,
         needs_attention=attention,
+        last_backup_at=_iso(last_backup_time(app.state.settings.db_path)),
     )
+
+
+def _iso(moment) -> str | None:
+    return moment.strftime("%Y-%m-%dT%H:%M:%SZ") if moment else None
+
+
+class BackupResult(BaseModel):
+    ok: bool
+    file: str | None = None
+    created_at: str | None = None
+
+
+@router.post("/backup", response_model=BackupResult, summary="立刻备份一份数据库")
+async def backup_now(request: Request) -> BackupResult:
+    target = await asyncio.to_thread(backup_database, request.app.state.settings.db_path, "-manual")
+    if target is None:
+        return BackupResult(ok=False)
+    return BackupResult(ok=True, file=target.name, created_at=_iso(last_backup_time(request.app.state.settings.db_path)))

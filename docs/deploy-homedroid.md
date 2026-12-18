@@ -46,7 +46,7 @@ PIP_ONLY_BINARY=:all:
 - `ANIPLAY_DATA_DIR`：**必须设置**。数据库会存在 `/var/lib/aniplay/aniplay.db`。不设置的话，数据库会放在部署目录里，而 homedroid 每次更新部署都会清空部署目录里不属于 Git 的文件，数据就丢了。
 - `PIP_ONLY_BINARY=:all:`：只安装预编译好的依赖包（手机上没有编译器）。如果某个依赖的最新版没有手机能用的预编译包，pip 会自动退回到有预编译包的旧版本，实在找不到才会报 `No matching distribution found`。
 - **在国内网络下必须配置代理**（Bangumi 被屏蔽，见第 4 节第 3 项）：先按 [`proxy-mihomo.md`](./proxy-mihomo.md) 在手机上装好 AniPlay 专用代理，再加一行 `ANIPLAY_PROXY=http://127.0.0.1:7890`（2026-12-17 已加上）。
-- **不要**在手机上创建 `backend/.env`：更新部署时它会被删掉，所有配置都写在这里的环境变量里。
+- 配置优先写在这里的环境变量里；唯一例外是监听地址，见下面“电脑/平板直接访问手机”的 `backend/.env`（它被 git 忽略，重新部署不会被删，已实测）。
 - 环境变量里**不用**写 `ANIPLAY_PORT`：homedroid 会把上面 Port 一栏的值通过 `PORT` 传给 AniPlay。homedroid 还会传 `HOST=0.0.0.0`，AniPlay 故意不读取它，默认只监听 `127.0.0.1`（原因见 `PLAN.md` 4.5 节）。
 
 ### 以后修改环境变量
@@ -134,3 +134,11 @@ INFO:     Uvicorn running on http://127.0.0.1:8001 (Press CTRL+C to quit)
 - **端口被占用**：Port 创建后不能改，只能删掉部署再用别的端口重建（1024～65535，避开保留端口和其他模块用的端口）。删除部署不会删掉 `/var/lib/aniplay` 里的数据。
 - **数据库不见了**：检查 `ANIPLAY_DATA_DIR` 是否设置成 `/var/lib/aniplay`。删除部署不会删掉 `/var/lib/aniplay`。
 - **网页界面**：后端会自动查找 `/var/lib/aniplay/frontend`（以及 `ANIPLAY_FRONTEND_DIR` 或仓库内的 `frontend/dist`）来托管前端网页。把在 Mac 上构建好的 `frontend/dist` 同步到手机的 `/var/lib/aniplay/frontend` 后，打开 <http://127.0.0.1:8001>（或 Tailscale 地址）即可直接浏览完整网页，且重新部署代码时不会被 `git clean` 删掉。
+
+
+## 数据安全与排错
+
+- **自动备份**：数据库每天（超过 20 小时没备份时）自动备份一份到数据目录的 `backups/`，只留最近 10 份；每次升级数据库结构之前也会先留一份（文件名带 `-before-vN`）。设置页/状态接口可看到最近一次备份时间，`POST /api/backup` 可立刻备份。恢复：停止 AniPlay，把备份文件复制回 `aniplay.db` 即可。
+- **日志**：除了 homedroid 的日志页，AniPlay 自己也写数据目录下的 `logs/aniplay.log`（自动轮换，约 3MB 封顶）。
+- **活动记录**：`GET /api/events` 记录“开始下载 / 整理完成或失败 / 订阅检查出错”，`GET /api/status` 给出 qBittorrent、Jellyfin 是否在线、后台任务最近运行时间、磁盘剩余。
+- **跨站保护**：默认只有同源页面（手机自带网页、桌面端）和本机开发服务器 `127.0.0.1:5173` 能修改数据；要从别的网址（如另一台电脑上的 Vite）访问，在 `backend/.env` 写 `ANIPLAY_CORS_ORIGINS=http://电脑IP:5173`。

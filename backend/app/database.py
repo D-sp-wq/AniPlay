@@ -7,6 +7,7 @@
 - 因此脚本里不能自己写 BEGIN / COMMIT 等事务语句，事务由这里统一管理。
 """
 
+import asyncio
 import logging
 import re
 import sqlite3
@@ -37,6 +38,8 @@ async def connect(db_path: Path) -> aiosqlite.Connection:
     db = await aiosqlite.connect(db_path)
     db.row_factory = aiosqlite.Row
     await db.execute("PRAGMA foreign_keys = ON")
+    # 后台任务和页面请求同时写库时，等一会儿而不是立刻报“database is locked”
+    await db.execute("PRAGMA busy_timeout = 5000")
     return db
 
 
@@ -44,6 +47,8 @@ def list_migrations(migrations_dir: Path = MIGRATIONS_DIR) -> list[tuple[int, Pa
     """按版本号从小到大列出升级脚本。"""
     found: dict[int, Path] = {}
     for path in migrations_dir.glob("*.sql"):
+        if path.name.startswith("."):
+            continue  # macOS 打包时混进来的 ._xxx.sql 等隐藏文件
         match = _MIGRATION_NAME.match(path.name)
         if not match:
             raise MigrationError(f"升级脚本命名不符合 NNN_描述.sql 格式：{path.name}")
@@ -137,6 +142,11 @@ async def init_db(db_path: Path, migrations_dir: Path = MIGRATIONS_DIR) -> int:
             for version, path in migrations
             if version > current
         ]
+        if pending and current > 0:
+            # 升级前先留一份：脚本出了问题（或升级后才发现不对）还能退回去
+            from app.backup import backup_database
+
+            await asyncio.to_thread(backup_database, db_path, f"-before-v{pending[-1][0]}")
         for version, name, statements in pending:
             logger.info("执行数据库升级脚本 %s", name)
             await _apply_migration(db, version, name, statements)
