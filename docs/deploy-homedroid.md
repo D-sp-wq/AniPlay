@@ -110,6 +110,14 @@ INFO:     Uvicorn running on http://127.0.0.1:8001 (Press CTRL+C to quit)
 
 ---
 
+### Jellyfin 联动（C4，2026-12-18 实测）
+
+- 做法：在 Jellyfin 控制台 → API 密钥 新建一个名为 AniPlay 的密钥，填到 AniPlay 设置页的「Jellyfin API 密钥」并保存；每集整理完成后 AniPlay 调用 `POST /Library/Refresh` 通知 Jellyfin 扫描（API 刷新，不用实时监控）。
+- 媒体库：只保留指向 `/media/Anime` 的库；指向 `/media/Downloads` 的库已在设置页移除（只是 Jellyfin 不再显示，文件没动），避免重复条目。
+- 实测：往 `/media/Anime/<番名>/Season 01/` 放入测试文件并触发刷新，Jellyfin 数秒内出现新集（远小于 1 分钟标准）；测试文件已删除。
+- Jellyfin 通知失败不会影响整理结果，只会在整理记录里附一句提示。
+- 忘记 Jellyfin 管理员密码：登录页点 Forgot Password，PIN 在手机 `/var/lib/jellyfin/passwordreset*.json` 里；每次提交用户名都会换新 PIN。
+
 ## 5. 常见问题
 
 - **手机重启后什么服务都没起来**：Android 的存储是加密的，重启后必须**先解锁一次**手机（输入锁屏密码），homedroid 和 Debian 里的服务才能启动。另外在小米 / HyperOS 等系统上，除了在 homedroid 内打开「Start on boot」，还需在系统设置里给 **homedroid** 开启**「自启动」**并将省电策略设为**「无限制」**。
