@@ -162,3 +162,8 @@ export function getEvents({ limit = 50, level, beforeId } = {}) {
 export function getAnimeProgress(bangumiId) {
   return apiGet(`/api/anime/${bangumiId}/progress`)
 }
+
+// 我的库（已订阅或有下载记录的番剧汇总）：{ items: [...] }
+export function getLibrary() {
+  return apiGet('/api/anime/library')
+}

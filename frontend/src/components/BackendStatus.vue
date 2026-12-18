@@ -115,6 +115,17 @@ function diskText(disk) {
       <p v-if="!state.error && !issues.length && state.data" class="mt-3 rounded-lg bg-emerald-50 px-3 py-2 text-xs text-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-300">
         一切正常，新集数会自动检查并下载。
       </p>
+
+      <div class="mt-3 border-t border-slate-100 pt-2.5 dark:border-slate-800">
+        <RouterLink
+          to="/activity"
+          class="flex items-center justify-between rounded-lg px-2 py-1.5 text-xs font-medium text-indigo-600 transition hover:bg-indigo-50 dark:text-indigo-400 dark:hover:bg-indigo-950/50"
+          @click="open = false"
+        >
+          <span>查看活动记录</span>
+          <span aria-hidden="true">→</span>
+        </RouterLink>
+      </div>
     </div>
   </div>
 </template>
