@@ -56,6 +56,25 @@ class Settings(BaseSettings):
     # 可选：显式指定前端构建产物目录（需包含 index.html）。留空时按默认路径查找
     frontend_dir: Path | None = None
 
+    # 访问口令：留空表示第一次打开页面时由你自己设置（存在数据库里，只存哈希）。
+    # 填写后以这里为准（适合 Docker），页面里不能再修改。
+    passcode: str | None = None
+
+    # 仅用于开发和自动测试：设为 true 会关闭口令校验。正常使用请保持 false
+    auth_disabled: bool = False
+
+    @field_validator("passcode", mode="before")
+    @classmethod
+    def _normalize_passcode(cls, value: object) -> object:
+        if isinstance(value, str):
+            # 只去掉首尾换行，保留口令里可能有意的空格
+            value = value.strip("\r\n")
+            if not value:
+                return None
+            if len(value) < 6:
+                raise ValueError("ANIPLAY_PASSCODE 至少需要 6 个字符")
+        return value
+
     @field_validator("data_dir", mode="before")
     @classmethod
     def _empty_data_dir_to_default(cls, value: object) -> object:

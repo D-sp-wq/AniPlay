@@ -33,6 +33,28 @@ export function setServerUrl(url) {
   return normalized
 }
 
+// 访问口令令牌：按服务器地址分开保存，切换服务器档案时各用各的
+const TOKEN_KEY_PREFIX = 'aniplay:token:'
+
+function tokenKey(baseUrl) {
+  const base = baseUrl !== undefined ? (baseUrl || '').trim().replace(/\/+$/, '') : getServerUrl()
+  return `${TOKEN_KEY_PREFIX}${base || 'same-origin'}`
+}
+
+export function getAuthToken(baseUrl) {
+  if (typeof localStorage === 'undefined') return ''
+  return localStorage.getItem(tokenKey(baseUrl)) || ''
+}
+
+export function setAuthToken(token, baseUrl) {
+  if (typeof localStorage === 'undefined') return
+  if (token) {
+    localStorage.setItem(tokenKey(baseUrl), token)
+  } else {
+    localStorage.removeItem(tokenKey(baseUrl))
+  }
+}
+
 export function resolveApiUrl(path, overrideBaseUrl) {
   const base =
     overrideBaseUrl !== undefined
@@ -57,6 +79,8 @@ export async function apiRequest(method, path, { params = {}, body, baseUrl } = 
   const url = query ? `${resolvedPath}?${query}` : resolvedPath
 
   const headers = { Accept: 'application/json' }
+  const token = getAuthToken(baseUrl)
+  if (token) headers.Authorization = `Bearer ${token}`
   const init = {
     method,
     headers,
@@ -78,7 +102,13 @@ export async function apiRequest(method, path, { params = {}, body, baseUrl } = 
   }
 
   if (!response.ok) {
-    throw new ApiError(await readErrorMessage(response), response.status)
+    const message = await readErrorMessage(response)
+    // 口令缺失或失效：通知界面弹出输入口令的窗口（登录/设置口令接口自己处理错误，不触发）
+    if (response.status === 401 && !path.startsWith('/api/auth/')) {
+      setAuthToken('', baseUrl)
+      window.dispatchEvent(new CustomEvent('aniplay:auth-required'))
+    }
+    throw new ApiError(message, response.status)
   }
   if (response.status === 204) return null
   try {

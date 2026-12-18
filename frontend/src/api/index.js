@@ -6,6 +6,26 @@ export function getHealth(options = {}) {
   return apiGet('/api/health', {}, options)
 }
 
+// 访问口令：状态、首次设置、登录、修改。登录/设置成功后返回令牌 { token }
+export function getAuthStatus(options = {}) {
+  return apiGet('/api/auth/status', {}, options)
+}
+
+export function setupPasscode(passcode, options = {}) {
+  return apiPost('/api/auth/setup', { passcode }, options)
+}
+
+export function loginWithPasscode(passcode, options = {}) {
+  return apiPost('/api/auth/login', { passcode }, options)
+}
+
+export function changePasscode(currentPasscode, newPasscode) {
+  return apiPut('/api/auth/passcode', {
+    current_passcode: currentPasscode,
+    new_passcode: newPasscode,
+  })
+}
+
 // 本季新番每周放送表
 export function getCalendar({ refresh = false } = {}) {
   return apiGet('/api/calendar', refresh ? { refresh: 'true' } : {})

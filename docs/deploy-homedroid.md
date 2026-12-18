@@ -89,7 +89,7 @@ INFO:     Uvicorn running on http://127.0.0.1:8001 (Press CTRL+C to quit)
 5. **通过 Tailscale 访问**：iPad / iPhone 打开 Tailscale，在浏览器访问 `http://<手机的 Tailscale IP>:8001/api/health`。
    - 能打开：说明 Tailscale 能访问只监听 `127.0.0.1` 的服务，保持现状即可。
    - 打不开：按第 1 节「以后修改环境变量」的步骤加上 `ANIPLAY_HOST=0.0.0.0`，重新部署后再试，并把结果告诉 Claude，以便更新计划。
-6. **局域网访问**（可选）：临时加 `ANIPLAY_HOST=0.0.0.0`，在同一 Wi-Fi 下的设备上访问 `http://<手机局域网 IP>:8001/api/health`。验证完记得删掉这一行，因为目前 AniPlay 还没有访问口令。
+6. **局域网访问**（可选）：临时加 `ANIPLAY_HOST=0.0.0.0`，在同一 Wi-Fi 下的设备上访问 `http://<手机局域网 IP>:8001/api/health`。验证完建议删掉这一行。AniPlay 现在有访问口令：第一次打开页面时设置，或在部署环境变量里加 `ANIPLAY_PASSCODE=<至少 6 位>`；`/api/health` 不需要口令，其他 `/api` 接口都需要。
 7. **qBittorrent 与文件整理**：需要 Phase 2 的代码才能完整测试。现阶段可以让 Claude 通过 adb 协助检查：部署能否访问 `127.0.0.1:8081` 的 qBittorrent，以及在 proot 里把文件从 `/media/Downloads` 移动到 `/media/Anime` 后，Jellyfin 能否识别。
 
 ---

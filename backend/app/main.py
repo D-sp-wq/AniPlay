@@ -11,19 +11,35 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 import uvicorn
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from app import __version__
 from app.config import Settings, get_settings
 from app.database import init_db
 from app.http_client import create_http_client
-from app.routers import anime, calendar, downloads, health, resources, settings as settings_router, subscriptions
+from app.routers import (
+    anime,
+    auth as auth_router,
+    calendar,
+    downloads,
+    health,
+    resources,
+    settings as settings_router,
+    subscriptions,
+)
+from app.routers.auth import extract_bearer_token
+from app.services.auth import AuthManager
 from app.services.bangumi import RefreshGuard
 
 logger = logging.getLogger("aniplay")
+
+# 不需要口令就能访问的接口：健康检查（只返回版本号）和口令本身的设置/登录
+_PUBLIC_API_PATHS = frozenset(
+    {"/api/health", "/api/auth/status", "/api/auth/setup", "/api/auth/login"}
+)
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -34,6 +50,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         version = await init_db(settings.db_path)
         logger.info("数据库就绪：%s（版本 %d）", settings.db_path, version)
+        await app.state.auth.load()
         app.state.http_client = create_http_client(settings)
         try:
             yield
@@ -41,6 +58,36 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             await app.state.http_client.aclose()
 
     app = FastAPI(title="AniPlay", version=__version__, lifespan=lifespan)
+    app.state.auth = AuthManager(
+        settings.db_path,
+        env_passcode=settings.passcode,
+        disabled=settings.auth_disabled,
+    )
+
+    # 先注册口令校验，再注册 CORS：后注册的在最外层，这样 401 响应也带跨域头，前端才能读到错误信息
+    @app.middleware("http")
+    async def require_passcode(request: Request, call_next):
+        auth: AuthManager = request.app.state.auth
+        path = request.url.path
+        if (
+            auth.disabled
+            or request.method == "OPTIONS"
+            or not (path == "/api" or path.startswith("/api/"))
+            or path in _PUBLIC_API_PATHS
+        ):
+            return await call_next(request)
+        if not auth.configured:
+            return JSONResponse(
+                status_code=401,
+                content={"detail": "请先设置访问口令", "code": "setup_required"},
+            )
+        if not auth.check_token(extract_bearer_token(request)):
+            return JSONResponse(
+                status_code=401,
+                content={"detail": "需要登录：请输入访问口令", "code": "unauthorized"},
+            )
+        return await call_next(request)
+
     app.add_middleware(
         CORSMiddleware,
         allow_origins=["*"],
@@ -51,6 +98,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     # 防止重复请求 Bangumi：同时只刷新一次，失败后短时间内不反复重试
     app.state.calendar_guard = RefreshGuard()
     app.include_router(health.router)
+    app.include_router(auth_router.router)
     app.include_router(calendar.router)
     app.include_router(anime.router)
     app.include_router(resources.router)
@@ -96,7 +144,8 @@ def run() -> None:
     )
     if settings.host not in ("127.0.0.1", "localhost", "::1"):
         logger.warning(
-            "服务正在监听 %s，局域网内其他设备可以访问。目前还没有访问口令，请只在可信网络中使用。",
+            "服务正在监听 %s，局域网内其他设备可以访问。接口受访问口令保护，"
+            "但仍建议只在可信网络中使用。",
             settings.host,
         )
     uvicorn.run(create_app(settings), host=settings.host, port=settings.port)

@@ -4,6 +4,7 @@ import { onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 
 import { isDesktopApp } from './api/client'
+import AuthModal from './components/AuthModal.vue'
 import BackendStatus from './components/BackendStatus.vue'
 import OnboardingModal from './components/OnboardingModal.vue'
 import { isOnboarded } from './utils/profiles'
@@ -116,6 +117,7 @@ const themeIcons = {
       <RouterView />
     </main>
 
+    <AuthModal />
     <OnboardingModal :open="showOnboarding" @close="showOnboarding = false" />
   </div>
 </template>

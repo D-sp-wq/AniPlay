@@ -12,6 +12,7 @@ import {
   getProfiles,
   setActiveProfile,
 } from '../utils/profiles'
+import PasscodeSettings from '../components/PasscodeSettings.vue'
 import { getTheme, setTheme } from '../utils/theme'
 
 const desktop = isDesktopApp()
@@ -467,6 +468,8 @@ onBeforeUnmount(() => {
     </section>
 
     <!-- 2. qBittorrent 下载器与媒体库设置 -->
+    <PasscodeSettings />
+
     <section
       class="space-y-4 rounded-2xl border border-slate-200 bg-white p-5 shadow-xs dark:border-slate-800 dark:bg-slate-900 sm:p-6"
     >
