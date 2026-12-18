@@ -63,6 +63,11 @@ export function resumeDownload(taskId) {
   return apiPost(`/api/downloads/${taskId}/resume`)
 }
 
+// 立即整理（下载完成后会自动整理；失败时可点这里重试）。返回 { status, message, moved, skipped }
+export function organizeDownload(taskId) {
+  return apiPost(`/api/downloads/${taskId}/organize`)
+}
+
 export function deleteDownload(taskId, { deleteFiles = false } = {}) {
   return apiDelete(`/api/downloads/${taskId}`, { delete_files: deleteFiles ? 'true' : 'false' })
 }

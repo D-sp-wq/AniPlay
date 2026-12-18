@@ -38,6 +38,7 @@ const appForm = ref({
   download_dir: '/media/Downloads',
   media_dir: '/media/Anime',
   upload_limit_kbps: 0,
+  auto_organize: true,
 })
 const qbPasswordSet = ref(false)
 const loadingAppSettings = ref(true)
@@ -106,6 +107,7 @@ async function loadBackendSettings() {
     appForm.value.download_dir = s.download_dir
     appForm.value.media_dir = s.media_dir
     appForm.value.upload_limit_kbps = s.upload_limit_kbps
+    appForm.value.auto_organize = s.auto_organize
     qbPasswordSet.value = s.qb_password_set
   } catch (e) {
     appSettingsError.value = e.message
@@ -144,6 +146,7 @@ async function handleSaveAppSettings() {
       download_dir: appForm.value.download_dir,
       media_dir: appForm.value.media_dir,
       upload_limit_kbps: Number(appForm.value.upload_limit_kbps) || 0,
+      auto_organize: Boolean(appForm.value.auto_organize),
     }
     if (appForm.value.qb_password) {
       payload.qb_password = appForm.value.qb_password
@@ -540,6 +543,16 @@ onBeforeUnmount(() => {
               type="text"
               class="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 text-sm dark:border-slate-700 dark:bg-slate-950"
             />
+          </label>
+
+          <label class="flex cursor-pointer items-start gap-2 sm:col-span-2">
+            <input v-model="appForm.auto_organize" type="checkbox" class="mt-0.5 rounded border-slate-300 text-indigo-600" />
+            <span class="text-xs text-slate-700 dark:text-slate-300">
+              下载完成后自动整理
+              <span class="block text-slate-500 dark:text-slate-400">
+                停止做种，并把视频改名移动到「Jellyfin 媒体库目录」下的 番名/Season 01/ 里。每 30 秒检查一次。
+              </span>
+            </span>
           </label>
 
           <label class="space-y-1 sm:col-span-2">

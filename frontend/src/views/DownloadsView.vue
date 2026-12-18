@@ -5,6 +5,7 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import {
   deleteDownload,
   getDownloads,
+  organizeDownload,
   pauseDownload,
   resumeDownload,
 } from '../api'
@@ -16,6 +17,7 @@ const qbConnected = ref(true)
 const qbError = ref('')
 const autoRefresh = ref(true)
 const busyId = ref(null)
+const organizeMessage = ref('')
 
 let timerId = null
 
@@ -83,6 +85,20 @@ async function handleResume(task) {
   busyId.value = task.id
   try {
     await resumeDownload(task.id)
+    await fetchList({ silent: true })
+  } catch (e) {
+    error.value = e.message
+  } finally {
+    busyId.value = null
+  }
+}
+
+async function handleOrganize(task) {
+  busyId.value = task.id
+  organizeMessage.value = ''
+  try {
+    const result = await organizeDownload(task.id)
+    if (result.status !== 'done') organizeMessage.value = result.message
     await fetchList({ silent: true })
   } catch (e) {
     error.value = e.message
@@ -188,6 +204,13 @@ onBeforeUnmount(stopPolling)
     </div>
 
     <div
+      v-if="organizeMessage"
+      class="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-xs text-amber-800 dark:border-amber-900/60 dark:bg-amber-950/40 dark:text-amber-300"
+    >
+      {{ organizeMessage }}
+    </div>
+
+    <div
       v-if="error"
       class="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs text-rose-700 dark:border-rose-900/60 dark:bg-rose-950/40 dark:text-rose-300"
     >
@@ -241,6 +264,24 @@ onBeforeUnmount(stopPolling)
             <p class="break-all text-sm font-medium text-slate-900 dark:text-slate-100">
               {{ task.raw_title }}
             </p>
+            <p
+              v-if="task.organize_status === 'done' && task.organized_path"
+              class="break-all text-xs text-teal-700 dark:text-teal-300"
+            >
+              已整理到：{{ task.organized_path }}
+            </p>
+            <p
+              v-else-if="task.organize_status === 'failed'"
+              class="break-all text-xs text-rose-600 dark:text-rose-400"
+            >
+              整理失败：{{ task.organize_error || '未知原因' }}（文件仍保留在原处）
+            </p>
+            <p
+              v-else-if="task.status === 'completed' && task.organize_status === 'pending'"
+              class="text-xs text-slate-500 dark:text-slate-400"
+            >
+              等待整理…
+            </p>
           </div>
 
           <div class="flex shrink-0 flex-wrap items-center gap-1.5">
@@ -263,6 +304,16 @@ onBeforeUnmount(stopPolling)
               继续
             </button>
             <button
+              v-if="task.organize_status === 'failed' || (task.status === 'completed' && task.organize_status === 'pending')"
+              type="button"
+              :disabled="busyId === task.id"
+              class="rounded-lg border border-teal-200 bg-teal-50 px-2.5 py-1 text-xs font-medium text-teal-700 hover:bg-teal-100 disabled:opacity-50 dark:border-teal-900/60 dark:bg-teal-950/60 dark:text-teal-300"
+              @click="handleOrganize(task)"
+            >
+              {{ task.organize_status === 'failed' ? '重试整理' : '立即整理' }}
+            </button>
+            <button
+              v-if="task.organize_status !== 'done'"
               type="button"
               :disabled="busyId === task.id"
               class="rounded-lg border border-slate-200 px-2.5 py-1 text-xs text-slate-600 hover:bg-slate-50 disabled:opacity-50 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"

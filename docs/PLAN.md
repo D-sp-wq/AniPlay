@@ -222,7 +222,11 @@ flowchart TD
 ### Phase 3：自动追番订阅 + 文件整理（全自动）
 - [ ] 番剧详情页支持「一键订阅追番」与规则配置（字幕组/清晰度/关键词/偏好可直接播放的版本）
 - [ ] 实现 `APScheduler` 定时轮询 RSS、去重与自动推送到 qBittorrent（手机上轮询间隔适当放长，节省电量与性能）
-- [ ] 实现下载完成后的自动整理：从 qBittorrent 删除种子（保留文件），再按 Jellyfin 规则改名并移动到 `/media/Anime/<番名>/Season N/`；跨文件系统时自动改为复制后删除原文件；整理失败时保留原文件并在下载管理页提示
+- [x] 实现下载完成后的自动整理：从 qBittorrent 删除种子（保留文件），再按 Jellyfin 规则改名并移动到 `/media/Anime/<番名>/Season N/`；跨文件系统时自动改为复制后删除原文件；整理失败时保留原文件并在下载管理页提示
+  - 2026-12-18 代码完成（后端 133 项测试全过，前端构建通过）：`services/organizer.py`（纯文件操作：生成计划、改名、移动、跨文件系统复制校验后删除、只清空目录）、`services/organize_service.py`（流程编排）、迁移 `003_organize.sql`。流程：确认下载完成 → 先生成完整计划（不合格不动任何东西）→ 删种子保留文件 → 改名移动 → 记录；每 30 秒由 APScheduler 检查一次（设置里可关），失败的任务不自动重试，下载页有“重试整理”。
+  - 命名：`<媒体库>/<番名>/Season 01/<番名> - S01E05.mkv`，同名字幕随视频一起整理；合集会逐集识别，无法识别集数的文件（如片头片尾）跳过并提示。番名优先级：详情页传入 > 订阅标题 > 资源标题解析。
+  - **2026-12-18 手机实测通过**（homedroid，qBittorrent v5.3.1）：经 AniPlay 的 `POST /api/downloads` 添加一个本地做好的 2MB 测试种子 → 约 20 秒内自动整理，文件移到 `/media/Anime/<番名>/Season 01/<番名> - S01E01.mkv`，校验和一致，种子已从 qBittorrent 删除，`/media/Downloads` 为空；确认 AniPlay 与 qBittorrent 看到同一个文件系统，不需要路径映射。实测中发现并修复：qBittorrent v5 登录成功返回 204（无内容），旧代码只认 200+`Ok.` 导致误报登录失败。Jellyfin 识别留到 C4。
+  - 前提：AniPlay 能直接读写 qBittorrent 报告的文件路径（homedroid 里两者同一个文件系统）。若 qBittorrent 在另一台机器或容器里，需要后续加路径映射。
 - [ ] 在 Jellyfin 中建立「Anime」媒体库指向 `/media/Anime`，整理完成后通知 Jellyfin 刷新（调用 Jellyfin API，或依赖其实时监控）
 - [ ] 按需移除或隐藏 Jellyfin 自动创建的「Downloads」媒体库，避免未整理的文件重复出现
 - [ ] 设置页：qBittorrent 连接、下载目录、媒体库目录、重命名模板、下载时上传限速（可选，默认不限）

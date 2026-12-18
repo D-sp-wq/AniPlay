@@ -51,13 +51,20 @@ class QBittorrentDownloader(BaseDownloader):
                 "/api/v2/auth/login",
                 data={"username": self.username, "password": self.password},
             )
-            resp.raise_for_status()
         except httpx.TimeoutException as exc:
             raise DownloaderError(f"连接 qBittorrent 超时（{self.base_url}）") from exc
         except httpx.HTTPError as exc:
             raise DownloaderError(f"无法连接 qBittorrent（{self.base_url}）：{exc.__class__.__name__}") from exc
 
-        if resp.text.strip() != "Ok.":
+        # 不同版本的返回方式不同：旧版 200 + "Ok."（失败时 200 + "Fails."），
+        # 新版成功返回 204（没有内容），失败返回 401，被封禁返回 403
+        if resp.status_code in (401,):
+            raise DownloaderError("qBittorrent 登录失败，请检查用户名或密码")
+        if resp.status_code == 403:
+            raise DownloaderError("qBittorrent 拒绝了登录（连续输错密码会被暂时封禁，请稍后再试）")
+        if resp.status_code >= 400:
+            raise DownloaderError(f"qBittorrent 登录出错（HTTP {resp.status_code}）")
+        if resp.status_code != 204 and resp.text.strip() != "Ok.":
             raise DownloaderError("qBittorrent 登录失败，请检查用户名或密码")
 
     async def test_connection(self) -> str:
@@ -125,6 +132,7 @@ class QBittorrentDownloader(BaseDownloader):
                     dlspeed=int(item.get("dlspeed") or 0),
                     upspeed=int(item.get("upspeed") or 0),
                     save_path=str(item.get("save_path") or ""),
+                    content_path=str(item.get("content_path") or ""),
                     category=str(item.get("category") or ""),
                 )
             )

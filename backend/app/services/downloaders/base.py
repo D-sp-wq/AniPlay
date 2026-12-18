@@ -18,6 +18,7 @@ class TorrentStatus(BaseModel):
     dlspeed: int = 0
     upspeed: int = 0
     save_path: str = ""
+    content_path: str = ""  # 下载内容的位置：单文件为文件路径，多文件为目录
     category: str = ""
 
 

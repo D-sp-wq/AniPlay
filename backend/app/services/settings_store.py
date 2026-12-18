@@ -13,6 +13,7 @@ DEFAULTS: dict[str, str] = {
     "download_dir": "/media/Downloads",
     "media_dir": "/media/Anime",
     "upload_limit_kbps": "0",
+    "auto_organize": "true",
 }
 
 
@@ -23,6 +24,7 @@ class AppSettingsInternal(BaseModel):
     download_dir: str = "/media/Downloads"
     media_dir: str = "/media/Anime"
     upload_limit_kbps: int = 0
+    auto_organize: bool = True  # 下载完成后自动整理到媒体库
 
 
 class AppSettingsPublic(BaseModel):
@@ -32,6 +34,7 @@ class AppSettingsPublic(BaseModel):
     download_dir: str
     media_dir: str
     upload_limit_kbps: int
+    auto_organize: bool
 
 
 class AppSettingsUpdate(BaseModel):
@@ -42,6 +45,7 @@ class AppSettingsUpdate(BaseModel):
     download_dir: str | None = None
     media_dir: str | None = None
     upload_limit_kbps: int | None = Field(default=None, ge=0, le=1_000_000)
+    auto_organize: bool | None = None
 
 
 async def read_app_settings(db: aiosqlite.Connection) -> AppSettingsInternal:
@@ -66,6 +70,7 @@ async def read_app_settings(db: aiosqlite.Connection) -> AppSettingsInternal:
         download_dir=values["download_dir"].strip() or DEFAULTS["download_dir"],
         media_dir=values["media_dir"].strip() or DEFAULTS["media_dir"],
         upload_limit_kbps=upload_limit,
+        auto_organize=values["auto_organize"].strip().lower() not in ("false", "0", "no", "off"),
     )
 
 
@@ -77,6 +82,7 @@ def to_public_settings(internal: AppSettingsInternal) -> AppSettingsPublic:
         download_dir=internal.download_dir,
         media_dir=internal.media_dir,
         upload_limit_kbps=internal.upload_limit_kbps,
+        auto_organize=internal.auto_organize,
     )
 
 
@@ -109,6 +115,8 @@ async def update_app_settings(
             updates["media_dir"] = cleaned
     if payload.upload_limit_kbps is not None:
         updates["upload_limit_kbps"] = str(payload.upload_limit_kbps)
+    if payload.auto_organize is not None:
+        updates["auto_organize"] = "true" if payload.auto_organize else "false"
 
     for key, value in updates.items():
         await db.execute(

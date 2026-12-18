@@ -5,6 +5,7 @@ from pydantic import BaseModel, Field
 
 from app.database import connect
 from app.services.downloaders import DownloaderError, QBittorrentDownloader, TorrentStatus
+from app.services.organize_service import TaskNotFound, organize_task
 from app.services.settings_store import AppSettingsInternal, read_app_settings
 from app.services.sources.base import extract_info_hash
 
@@ -18,6 +19,8 @@ class CreateDownloadRequest(BaseModel):
     episode: str | None = None
     info_hash: str | None = None
     subscription_id: int | None = None
+    show_title: str | None = Field(default=None, max_length=200)  # 整理时用的番名
+    season: int | None = Field(default=None, ge=1, le=99)
 
 
 class DownloadTaskItem(BaseModel):
@@ -39,6 +42,11 @@ class DownloadTaskItem(BaseModel):
     file_path: str | None
     error_message: str | None
     created_at: str
+    show_title: str | None = None
+    season: int | None = None
+    organize_status: str = "pending"  # pending / done / failed
+    organize_error: str | None = None
+    organized_path: str | None = None
 
 
 class DownloadListResponse(BaseModel):
@@ -75,7 +83,8 @@ async def list_downloads(request: Request) -> DownloadListResponse:
             """
             SELECT id, subscription_id, bangumi_id, raw_title, episode, magnet_or_torrent,
                    info_hash, downloader, external_gid, status, progress, size_bytes,
-                   file_path, error_message, created_at
+                   file_path, error_message, created_at,
+                   show_title, season, organize_status, organize_error, organized_path
             FROM download_tasks
             ORDER BY id DESC
             """
@@ -121,6 +130,11 @@ async def list_downloads(request: Request) -> DownloadListResponse:
                 file_path=live.save_path if live and live.save_path else row["file_path"],
                 error_message=row["error_message"],
                 created_at=str(row["created_at"]),
+                show_title=row["show_title"],
+                season=row["season"],
+                organize_status=str(row["organize_status"]),
+                organize_error=row["organize_error"],
+                organized_path=row["organized_path"],
             )
         )
 
@@ -160,9 +174,10 @@ async def create_download(request: Request, body: CreateDownloadRequest) -> Down
             """
             INSERT INTO download_tasks (
                 subscription_id, bangumi_id, raw_title, episode,
-                magnet_or_torrent, info_hash, downloader, external_gid, status
+                magnet_or_torrent, info_hash, downloader, external_gid, status,
+                show_title, season
             )
-            VALUES (?, ?, ?, ?, ?, ?, 'qbittorrent', ?, 'downloading')
+            VALUES (?, ?, ?, ?, ?, ?, 'qbittorrent', ?, 'downloading', ?, ?)
             """,
             (
                 body.subscription_id,
@@ -172,6 +187,8 @@ async def create_download(request: Request, body: CreateDownloadRequest) -> Down
                 body.magnet_or_torrent.strip(),
                 resolved_hash,
                 resolved_hash,
+                (body.show_title or "").strip() or None,
+                body.season,
             ),
         )
         task_id = cursor.lastrowid
@@ -181,7 +198,8 @@ async def create_download(request: Request, body: CreateDownloadRequest) -> Down
             """
             SELECT id, subscription_id, bangumi_id, raw_title, episode, magnet_or_torrent,
                    info_hash, downloader, external_gid, status, progress, size_bytes,
-                   file_path, error_message, created_at
+                   file_path, error_message, created_at,
+                   show_title, season, organize_status, organize_error, organized_path
             FROM download_tasks WHERE id = ?
             """,
             (task_id,),
@@ -207,6 +225,11 @@ async def create_download(request: Request, body: CreateDownloadRequest) -> Down
         file_path=row["file_path"],
         error_message=row["error_message"],
         created_at=str(row["created_at"]),
+        show_title=row["show_title"],
+        season=row["season"],
+        organize_status=str(row["organize_status"]),
+        organize_error=row["organize_error"],
+        organized_path=row["organized_path"],
     )
 
 
@@ -286,3 +309,24 @@ async def delete_download(
     finally:
         await db.close()
     return {"status": "deleted"}
+
+
+class OrganizeResponse(BaseModel):
+    status: str  # done / failed / not_ready / already_done
+    message: str
+    moved: list[str] = []
+    skipped: list[str] = []
+
+
+@router.post("/{task_id}/organize", response_model=OrganizeResponse, summary="立即整理（失败后重试）")
+async def organize_download(request: Request, task_id: int = Path(..., ge=1)) -> OrganizeResponse:
+    try:
+        outcome = await organize_task(request.app, task_id)
+    except TaskNotFound as exc:
+        raise HTTPException(status_code=404, detail="下载任务不存在") from exc
+    return OrganizeResponse(
+        status=outcome.status,
+        message=outcome.message,
+        moved=outcome.moved,
+        skipped=outcome.skipped,
+    )

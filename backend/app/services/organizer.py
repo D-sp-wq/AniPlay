@@ -1,0 +1,215 @@
+"""文件整理：把下载好的视频改名并移动到 Jellyfin 能识别的目录结构。
+
+只处理文件系统，不碰数据库和下载器（便于单独测试）。目标结构：
+
+    <媒体库>/<番名>/Season 01/<番名> - S01E05.mkv
+    <媒体库>/<番名>/Season 01/<番名> - S01E05.sc.ass   （同名字幕）
+
+安全原则：
+- 先生成完整计划再动手：只要计划有问题（找不到视频、目标冲突），一个文件都不会动。
+- 绝不覆盖已存在的文件，也不删除任何有内容的目录。
+- 不使用硬链接（proot 里没有真正的硬链接）：同一文件系统用重命名，跨文件系统用
+  “先复制、校验大小、再删原文件”。
+"""
+
+import errno
+import os
+import re
+import shutil
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from app.services.parser import parse_title
+
+VIDEO_EXTENSIONS = frozenset({".mkv", ".mp4", ".avi", ".m2ts", ".ts", ".webm", ".mov", ".wmv", ".flv"})
+SUBTITLE_EXTENSIONS = frozenset({".ass", ".ssa", ".srt", ".sub", ".vtt", ".sup"})
+
+# Windows 和 SMB 共享都不允许的字符，统一替换掉
+_ILLEGAL_CHARS = re.compile(r'[\\/:*?"<>|\x00-\x1f]')
+_MAX_NAME_LENGTH = 120
+_PART_SUFFIX = ".aniplay-part"
+
+
+class OrganizeError(Exception):
+    """整理失败（message 是可以直接显示给用户的中文说明）。"""
+
+
+@dataclass(frozen=True)
+class PlannedMove:
+    src: Path
+    dst: Path
+    kind: str  # "video" 或 "subtitle"
+
+
+@dataclass
+class Plan:
+    moves: list[PlannedMove] = field(default_factory=list)
+    skipped: list[str] = field(default_factory=list)  # 被忽略的文件及原因（给用户看）
+
+
+def sanitize_name(name: str, fallback: str = "未命名") -> str:
+    """把番名变成各平台都能用的文件夹/文件名。"""
+    cleaned = _ILLEGAL_CHARS.sub(" ", name)
+    cleaned = re.sub(r"\s+", " ", cleaned).strip(" .")
+    cleaned = cleaned[:_MAX_NAME_LENGTH].rstrip(" .")
+    return cleaned or fallback
+
+
+def episode_number(raw: str | None) -> int | None:
+    """从 "05" / "05v2" / "5" 这类写法得到整数集数；小数集（如 12.5）和无法识别的返回 None。"""
+    if not raw:
+        return None
+    match = re.fullmatch(r"\s*(\d{1,3})(?:v\d+)?\s*", raw, flags=re.IGNORECASE)
+    if not match:
+        return None
+    number = int(match.group(1))
+    return number if number >= 0 else None
+
+
+def _list_files(source: Path) -> list[Path]:
+    if source.is_file():
+        return [source]
+    return sorted(path for path in source.rglob("*") if path.is_file())
+
+
+def _check_not_overlapping(source: Path, media_dir: Path) -> None:
+    """防止把整个媒体库（或它的上级）当成下载目录整理。"""
+    source_resolved = source.resolve()
+    media_resolved = media_dir.resolve()
+    if source_resolved == media_resolved or source_resolved in media_resolved.parents:
+        raise OrganizeError("下载位置和媒体库目录重叠，为避免误操作已停止，请检查设置里的目录")
+    if media_resolved in source_resolved.parents:
+        raise OrganizeError("这些文件已经在媒体库目录里了，不需要整理")
+
+
+def build_plan(
+    source: Path,
+    media_dir: Path,
+    show_title: str,
+    season: int,
+    task_episode: str | None = None,
+) -> Plan:
+    """根据下载内容生成整理计划。有任何问题抛 OrganizeError，此时还没有动任何文件。"""
+    if not source.exists():
+        raise OrganizeError(f"找不到下载的文件：{source}")
+    _check_not_overlapping(source, media_dir)
+
+    season = max(1, season)
+    title_dir = sanitize_name(show_title)
+    season_dir = media_dir / title_dir / f"Season {season:02d}"
+
+    files = _list_files(source)
+    videos = [f for f in files if f.suffix.lower() in VIDEO_EXTENSIONS]
+    subtitles = [f for f in files if f.suffix.lower() in SUBTITLE_EXTENSIONS]
+
+    plan = Plan()
+    video_targets: dict[Path, Path] = {}  # 源视频 -> 目标视频，用来给字幕配对
+    used_destinations: dict[Path, Path] = {}
+
+    for video in videos:
+        episode = None
+        if len(videos) == 1:
+            episode = episode_number(task_episode)
+        if episode is None:
+            # 去掉扩展名再解析：“Show - 05.mkv” 这种名字里集数后面紧跟着扩展名，不去掉识别不出来
+            episode = episode_number(parse_title(video.stem).episode)
+        if episode is None:
+            plan.skipped.append(f"{video.name}：无法识别集数，已跳过")
+            continue
+
+        dst = season_dir / f"{title_dir} - S{season:02d}E{episode:02d}{video.suffix.lower()}"
+        if dst in used_destinations:
+            raise OrganizeError(
+                f"有两个文件都是第 {episode} 集（{used_destinations[dst].name} 和 {video.name}），"
+                "无法决定用哪个，请手动处理"
+            )
+        used_destinations[dst] = video
+        video_targets[video] = dst
+        plan.moves.append(PlannedMove(video, dst, "video"))
+
+    if not video_targets:
+        detail = "；".join(plan.skipped) if plan.skipped else "里面没有视频文件"
+        raise OrganizeError(f"没有可以整理的视频：{detail}")
+
+    for sub in subtitles:
+        match = _match_subtitle(sub, video_targets)
+        if match is None:
+            plan.skipped.append(f"{sub.name}：找不到对应的视频，已跳过")
+            continue
+        video, dst_video = match
+        suffix = sub.name[len(video.stem):] if sub.name.startswith(video.stem) else sub.suffix
+        dst = dst_video.with_name(dst_video.stem + suffix.lower())
+        if dst in used_destinations:
+            plan.skipped.append(f"{sub.name}：目标字幕名重复，已跳过")
+            continue
+        used_destinations[dst] = sub
+        plan.moves.append(PlannedMove(sub, dst, "subtitle"))
+
+    return plan
+
+
+def _match_subtitle(
+    sub: Path, video_targets: dict[Path, Path]
+) -> tuple[Path, Path] | None:
+    """字幕和视频文件名开头一致（如 x.mkv 与 x.sc.ass），或整个下载里只有一个视频时配对。"""
+    same_folder = [(v, d) for v, d in video_targets.items() if v.parent == sub.parent]
+    for video, dst in same_folder:
+        if sub.name.startswith(video.stem):
+            return video, dst
+    if len(video_targets) == 1:
+        video, dst = next(iter(video_targets.items()))
+        return video, dst
+    return None
+
+
+def move_file(src: Path, dst: Path) -> bool:
+    """移动一个文件。返回 True 表示这次真的移动了，False 表示之前已经移动过。"""
+    if not src.exists():
+        if dst.exists():
+            return False  # 上一次整理时已经移过去了
+        raise OrganizeError(f"源文件不见了：{src}")
+    if dst.exists():
+        raise OrganizeError(f"目标位置已有同名文件，没有覆盖：{dst}")
+
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        os.replace(src, dst)
+        return True
+    except OSError as exc:
+        if exc.errno != errno.EXDEV:
+            raise OrganizeError(f"移动 {src.name} 失败：{exc.strerror or exc}") from exc
+
+    # 跨文件系统：先复制到临时名，校验大小，再改成正式名，最后才删原文件
+    part = dst.with_name(dst.name + _PART_SUFFIX)
+    try:
+        shutil.copy2(src, part)
+        if part.stat().st_size != src.stat().st_size:
+            raise OrganizeError(f"复制 {src.name} 后大小对不上，已保留原文件")
+        os.replace(part, dst)
+    except OSError as exc:
+        raise OrganizeError(f"复制 {src.name} 失败：{exc.strerror or exc}") from exc
+    finally:
+        if part.exists():
+            part.unlink(missing_ok=True)
+    src.unlink()
+    return True
+
+
+def execute_plan(plan: Plan) -> list[Path]:
+    """按计划移动文件，返回已经就位的目标文件。出错时抛 OrganizeError（已移动的不会撤销）。"""
+    done: list[Path] = []
+    for move in plan.moves:
+        move_file(move.src, move.dst)
+        done.append(move.dst)
+    return done
+
+
+def remove_empty_dirs(source: Path) -> None:
+    """整理完后清掉空的下载文件夹。只删空目录，里面还有别的文件（如 nfo、封面）就保留。"""
+    if not source.is_dir():
+        return
+    for current, _dirs, _files in os.walk(source, topdown=False):
+        try:
+            Path(current).rmdir()
+        except OSError:
+            pass  # 不为空，保留

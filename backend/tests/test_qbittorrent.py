@@ -3,7 +3,9 @@
 from urllib.parse import parse_qs
 
 import httpx
+import pytest
 
+from app.services.downloaders.base import DownloaderError
 from app.services.downloaders.qbittorrent import ANIPLAY_CATEGORY, QBittorrentDownloader
 
 
@@ -73,3 +75,45 @@ async def test_qb_pause_fallback_and_delete_preserves_files():
     assert "/api/v2/torrents/pause" in paths
     delete_call = [b for p, b in calls if p == "/api/v2/torrents/delete"][0]
     assert delete_call["deleteFiles"] == ["false"]
+
+
+def _login_only_client(login_response: httpx.Response) -> QBittorrentDownloader:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/auth/login"):
+            return login_response
+        if request.url.path.endswith("/app/version"):
+            return httpx.Response(200, text="v5.2.0")
+        return httpx.Response(404)
+
+    return QBittorrentDownloader(
+        base_url="http://qb.local:8081",
+        username="admin",
+        password="pw",
+        transport=httpx.MockTransport(handler),
+    )
+
+
+@pytest.mark.parametrize(
+    "login_response",
+    [httpx.Response(200, text="Ok."), httpx.Response(204)],
+    ids=["old-qb-200-Ok", "new-qb-204"],
+)
+async def test_qb_login_accepts_old_and_new_success_responses(login_response):
+    qb = _login_only_client(login_response)
+    assert await qb.test_connection() == "v5.2.0"
+
+
+@pytest.mark.parametrize(
+    ("login_response", "expected"),
+    [
+        (httpx.Response(200, text="Fails."), "用户名或密码"),
+        (httpx.Response(401), "用户名或密码"),
+        (httpx.Response(403), "封禁"),
+        (httpx.Response(500), "HTTP 500"),
+    ],
+    ids=["old-fails", "new-401", "banned-403", "server-error"],
+)
+async def test_qb_login_failures_give_clear_messages(login_response, expected):
+    qb = _login_only_client(login_response)
+    with pytest.raises(DownloaderError, match=expected):
+        await qb.test_connection()

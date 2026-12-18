@@ -12,6 +12,8 @@ def _isolate_env(monkeypatch):
         monkeypatch.delenv(key)
     # 除专门测试口令的用例外，其他测试默认关闭口令校验
     monkeypatch.setenv("ANIPLAY_AUTH_DISABLED", "true")
+    # 测试里不启动后台定时任务，需要时由用例直接调用整理函数
+    monkeypatch.setenv("ANIPLAY_SCHEDULER_ENABLED", "false")
     get_settings.cache_clear()
     yield
     get_settings.cache_clear()

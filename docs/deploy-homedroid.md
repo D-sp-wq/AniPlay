@@ -106,7 +106,7 @@ INFO:     Uvicorn running on http://127.0.0.1:8001 (Press CTRL+C to quit)
 | 4. 更新部署后数据保留 | ✅ 通过 | 12-17。Redeploy 后进程重启，数据库文件不变，升级脚本没有重复执行 |
 | 5. Tailscale 访问 | ⏳ 未测 | 12-17。手机上的 Tailscale 还没登录（`NeedsLogin`），需要本人登录账号 |
 | 6. 局域网访问 | ➖ 跳过 | 默认只监听 `127.0.0.1`，局域网访问 `:8001` 不通，符合预期；同一局域网能打开 homedroid 控制台 `:8800`，说明网络本身是通的 |
-| 7. qBittorrent / 文件移动 | 🔶 部分通过 | 12-17。手机本机能访问 `127.0.0.1:8081`，未登录时返回 Forbidden（需要登录，符合预期）；部署进程能读取 qB 密码文件；`/media/Downloads` 与 `/media/Anime` 在同一存储上，移动是瞬间完成的改名。用真实视频测试 Jellyfin 识别，留到 Phase 2 |
+| 7. qBittorrent / 文件移动 | ✅ 通过（12-18） | 12-18 补测：qBittorrent v5.3.1，经 AniPlay 添加测试种子后约 20 秒自动整理到 `/media/Anime/<番名>/Season 01/`，种子已删除、文件校验和一致，AniPlay 与 qBittorrent 在同一文件系统。（以下是 12-17 的早期记录）| 12-17。手机本机能访问 `127.0.0.1:8081`，未登录时返回 Forbidden（需要登录，符合预期）；部署进程能读取 qB 密码文件；`/media/Downloads` 与 `/media/Anime` 在同一存储上，移动是瞬间完成的改名。用真实视频测试 Jellyfin 识别，留到 Phase 2 |
 
 ---
 

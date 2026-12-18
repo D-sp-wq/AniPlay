@@ -63,6 +63,11 @@ class Settings(BaseSettings):
     # 仅用于开发和自动测试：设为 true 会关闭口令校验。正常使用请保持 false
     auth_disabled: bool = False
 
+    # 后台定时任务（目前用于下载完成后自动整理）。测试或调试时可关闭
+    scheduler_enabled: bool = True
+    # 每隔多少秒检查一次有没有下载完成、等待整理的任务（手机上不宜太频繁）
+    organize_interval_seconds: int = Field(30, ge=5, le=3600)
+
     @field_validator("passcode", mode="before")
     @classmethod
     def _normalize_passcode(cls, value: object) -> object:

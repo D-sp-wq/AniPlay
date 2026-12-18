@@ -159,6 +159,7 @@ async function pushDownload(item) {
       episode: item.parsed?.episode ?? null,
       info_hash: item.info_hash ?? null,
       subscription_id: subscription.value?.id ?? null,
+      show_title: detail.value?.title ?? null,
     })
     downloadStates.value = {
       ...downloadStates.value,

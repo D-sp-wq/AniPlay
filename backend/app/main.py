@@ -5,12 +5,14 @@
 启动后打开 http://127.0.0.1:8000/docs 可查看并调试所有接口。
 """
 
+import asyncio
 import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
 
 import uvicorn
+from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
@@ -33,6 +35,7 @@ from app.routers import (
 from app.routers.auth import extract_bearer_token
 from app.services.auth import AuthManager
 from app.services.bangumi import RefreshGuard
+from app.services.organize_service import auto_organize_job
 
 logger = logging.getLogger("aniplay")
 
@@ -52,9 +55,26 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         logger.info("数据库就绪：%s（版本 %d）", settings.db_path, version)
         await app.state.auth.load()
         app.state.http_client = create_http_client(settings)
+        scheduler: AsyncIOScheduler | None = None
+        if settings.scheduler_enabled:
+            scheduler = AsyncIOScheduler()
+            scheduler.add_job(
+                auto_organize_job,
+                "interval",
+                seconds=settings.organize_interval_seconds,
+                kwargs={"app": app},
+                id="auto-organize",
+                max_instances=1,  # 上一次还没跑完就不再启动新的
+                coalesce=True,
+            )
+            scheduler.start()
+            logger.info("后台任务已启动：每 %d 秒检查一次待整理的下载", settings.organize_interval_seconds)
+        app.state.scheduler = scheduler
         try:
             yield
         finally:
+            if scheduler is not None:
+                scheduler.shutdown(wait=False)
             await app.state.http_client.aclose()
 
     app = FastAPI(title="AniPlay", version=__version__, lifespan=lifespan)
@@ -95,6 +115,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         allow_headers=["*"],
     )
     app.state.settings = settings
+    # 同一时间只允许一个整理在运行（定时任务和手动点击不会同时搬文件）
+    app.state.organize_lock = asyncio.Lock()
+    app.state.scheduler = None
     # 防止重复请求 Bangumi：同时只刷新一次，失败后短时间内不反复重试
     app.state.calendar_guard = RefreshGuard()
     app.include_router(health.router)
