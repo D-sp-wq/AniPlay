@@ -2,14 +2,15 @@
   "name": "aniplay-desktop",
   "version": "0.1.0",
   "private": true,
-  "description": "AniPlay 跨平台桌面端（Mac / Windows）",
+  "description": "AniPlay 跨平台一体化桌面端（Mac / Windows，内置后端与前端）",
   "main": "main.js",
   "scripts": {
     "build:frontend": "npm --prefix ../frontend run build",
+    "build:server": "uv run --directory ../backend python build_server.py",
     "dev": "ANIPLAY_DESKTOP_DEV=1 electron .",
     "start": "npm run build:frontend && electron .",
-    "build:mac": "npm run build:frontend && electron-builder --mac",
-    "build:win": "npm run build:frontend && electron-builder --win"
+    "build:mac": "npm run build:frontend && npm run build:server && electron-builder --mac",
+    "build:win": "npm run build:frontend && npm run build:server && electron-builder --win"
   },
   "devDependencies": {
     "electron": "^35.0.0",
@@ -28,6 +29,12 @@
       {
         "from": "../frontend/dist",
         "to": "renderer"
+      }
+    ],
+    "extraResources": [
+      {
+        "from": "server-bin/aniplay-server",
+        "to": "server"
       }
     ],
     "mac": {

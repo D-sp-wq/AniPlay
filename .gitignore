@@ -17,6 +17,7 @@ env/
 .pytest_cache/
 .mypy_cache/
 .ruff_cache/
+backend/build/
 
 # Node / Frontend / Desktop
 node_modules/
@@ -24,6 +25,7 @@ frontend/dist/
 frontend/.vite/
 desktop/release/
 desktop/dist/
+desktop/server-bin/
 *.log
 npm-debug.log*
 pnpm-debug.log*

@@ -6,6 +6,7 @@
 
 from functools import lru_cache
 from pathlib import Path
+import sys
 
 from pydantic import AliasChoices, Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -15,7 +16,10 @@ from app import __version__
 # backend/ 目录与项目根目录，用 pathlib 计算，Mac / Windows 通用
 BACKEND_DIR = Path(__file__).resolve().parent.parent
 PROJECT_ROOT = BACKEND_DIR.parent
-DEFAULT_DATA_DIR = PROJECT_ROOT / "data"
+if getattr(sys, "frozen", False):
+    DEFAULT_DATA_DIR = Path.home() / ".aniplay" / "data"
+else:
+    DEFAULT_DATA_DIR = PROJECT_ROOT / "data"
 ENV_FILE = BACKEND_DIR / ".env"
 
 _PROXY_SCHEMES = ("http://", "https://", "socks5://", "socks5h://")

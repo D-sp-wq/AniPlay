@@ -1,4 +1,4 @@
-// AniPlay 跨平台桌面端主进程（Mac / Windows 共用）
+// AniPlay 跨平台一体化桌面端主进程（Mac / Windows 共用，内置独立后端）
 const { spawn } = require('node:child_process')
 const fs = require('node:fs')
 const http = require('node:http')
@@ -11,7 +11,7 @@ let mainWindow = null
 
 function checkLocalBackend() {
   return new Promise((resolve) => {
-    const req = http.get(LOCAL_BACKEND_URL, { timeout: 1200 }, (res) => {
+    const req = http.get(LOCAL_BACKEND_URL, { timeout: 1000 }, (res) => {
       res.resume()
       resolve(res.statusCode >= 200 && res.statusCode < 500)
     })
@@ -21,6 +21,19 @@ function checkLocalBackend() {
       resolve(false)
     })
   })
+}
+
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms))
+}
+
+async function waitForBackendReady(maxWaitMs = 4000) {
+  const deadline = Date.now() + maxWaitMs
+  while (Date.now() < deadline) {
+    if (await checkLocalBackend()) return true
+    await sleep(300)
+  }
+  return false
 }
 
 function findPythonExecutable(backendDir) {
@@ -41,10 +54,36 @@ function findPythonExecutable(backendDir) {
 
 async function ensureLocalBackend() {
   if (process.env.ANIPLAY_NO_AUTO_BACKEND === '1') return
-  const alreadyUp = await checkLocalBackend()
-  if (alreadyUp) return
+  if (await checkLocalBackend()) return
 
-  // 开发或源码运行模式下，如果同级存在 backend/app/main.py，则自动拉起本地后端
+  if (app.isPackaged) {
+    const exeName = process.platform === 'win32' ? 'aniplay-server.exe' : 'aniplay-server'
+    const serverExe = path.join(process.resourcesPath, 'server', exeName)
+    if (!fs.existsSync(serverExe)) return
+
+    const userDataDir = path.join(app.getPath('userData'), 'data')
+    fs.mkdirSync(userDataDir, { recursive: true })
+
+    backendProcess = spawn(serverExe, [], {
+      cwd: path.dirname(serverExe),
+      env: {
+        ...process.env,
+        ANIPLAY_HOST: '127.0.0.1',
+        ANIPLAY_PORT: '8000',
+        ANIPLAY_DATA_DIR: userDataDir,
+        ANIPLAY_FRONTEND_DIR: path.join(__dirname, 'renderer'),
+      },
+      stdio: 'ignore',
+      windowsHide: true,
+    })
+    backendProcess.on('error', () => {
+      backendProcess = null
+    })
+    await waitForBackendReady()
+    return
+  }
+
+  // 开发模式：同级存在 backend/app/main.py 时自动拉起本地 Python 后端
   const backendDir = path.resolve(__dirname, '..', 'backend')
   const entryFile = path.join(backendDir, 'app', 'main.py')
   if (!fs.existsSync(entryFile)) return
@@ -60,6 +99,7 @@ async function ensureLocalBackend() {
   backendProcess.on('error', () => {
     backendProcess = null
   })
+  await waitForBackendReady()
 }
 
 function stopLocalBackend() {

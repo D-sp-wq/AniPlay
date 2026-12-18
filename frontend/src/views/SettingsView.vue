@@ -1,9 +1,17 @@
 <!-- 设置页：服务器地址、外观主题、qBittorrent 下载器连接与媒体库目录配置 -->
 <script setup>
-import { computed, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 
 import { getAppSettings, getHealth, testQbConnection, updateAppSettings } from '../api'
 import { getServerUrl, getStoredServerUrl, isDesktopApp, setServerUrl } from '../api/client'
+import {
+  MODE_LABELS,
+  addProfile,
+  deleteProfile,
+  getActiveProfileId,
+  getProfiles,
+  setActiveProfile,
+} from '../utils/profiles'
 import { getTheme, setTheme } from '../utils/theme'
 
 const desktop = isDesktopApp()
@@ -13,6 +21,13 @@ const theme = ref(getTheme())
 const testingServer = ref(false)
 const serverTestResult = ref(null)
 const serverSaved = ref(false)
+
+// 服务器档案（多端自由切换）
+const profiles = ref(getProfiles())
+const activeProfileId = ref(getActiveProfileId())
+const showAddProfile = ref(false)
+const newProfile = ref({ name: '', mode: 'docker', url: '' })
+const addProfileError = ref('')
 
 // qBittorrent 与媒体库设置（存储在后端 SQLite）
 const appForm = ref({
@@ -143,7 +158,59 @@ async function handleSaveAppSettings() {
   }
 }
 
-onMounted(loadBackendSettings)
+function syncProfileState() {
+  profiles.value = getProfiles()
+  activeProfileId.value = getActiveProfileId()
+  serverUrlInput.value = getStoredServerUrl()
+}
+
+async function switchProfile(id) {
+  setActiveProfile(id)
+  serverTestResult.value = null
+  serverSaved.value = false
+  syncProfileState()
+  await loadBackendSettings()
+}
+
+function handleDeleteProfile(id) {
+  const wasActive = activeProfileId.value === id
+  if (!deleteProfile(id)) return
+  syncProfileState()
+  if (wasActive) {
+    loadBackendSettings()
+  }
+}
+
+function handleAddProfile() {
+  const name = newProfile.value.name.trim()
+  const url = newProfile.value.url.trim().replace(/\/+$/, '')
+  if (!name) {
+    addProfileError.value = '请填写档案名称'
+    return
+  }
+  if (!url) {
+    addProfileError.value = '请填写服务端地址'
+    return
+  }
+  addProfileError.value = ''
+  addProfile({ name, mode: newProfile.value.mode, url })
+  newProfile.value = { name: '', mode: 'docker', url: '' }
+  showAddProfile.value = false
+  syncProfileState()
+}
+
+function reopenOnboarding() {
+  window.dispatchEvent(new Event('aniplay:open-onboarding'))
+}
+
+onMounted(() => {
+  loadBackendSettings()
+  window.addEventListener('aniplay:server-url-changed', syncProfileState)
+})
+
+onBeforeUnmount(() => {
+  window.removeEventListener('aniplay:server-url-changed', syncProfileState)
+})
 </script>
 
 <template>
@@ -159,7 +226,149 @@ onMounted(loadBackendSettings)
     <section
       class="space-y-4 rounded-2xl border border-slate-200 bg-white p-5 shadow-xs dark:border-slate-800 dark:bg-slate-900 sm:p-6"
     >
-      <h2 class="text-base font-bold text-slate-900 dark:text-slate-100">连接与外观</h2>
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <h2 class="text-base font-bold text-slate-900 dark:text-slate-100">连接与外观</h2>
+        <button
+          type="button"
+          class="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs font-medium text-slate-600 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700"
+          @click="reopenOnboarding"
+        >
+          重新打开新手引导
+        </button>
+      </div>
+
+      <!-- 服务器档案（多端自由切换） -->
+      <div class="space-y-3 rounded-xl border border-slate-200/80 bg-slate-50/70 p-4 dark:border-slate-800 dark:bg-slate-950/60">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h3 class="text-sm font-semibold text-slate-800 dark:text-slate-200">
+              服务器档案（多端自由切换）
+            </h3>
+            <p class="text-xs text-slate-500 dark:text-slate-400">
+              一键切换本机、NAS/Docker、局域网电脑或旧安卓手机后端。
+            </p>
+          </div>
+          <button
+            type="button"
+            class="rounded-lg border border-indigo-200 bg-indigo-50 px-2.5 py-1 text-xs font-medium text-indigo-700 hover:bg-indigo-100 dark:border-indigo-900/60 dark:bg-indigo-950/60 dark:text-indigo-300 dark:hover:bg-indigo-950"
+            @click="showAddProfile = !showAddProfile; addProfileError = ''"
+          >
+            {{ showAddProfile ? '收起表单' : '+ 添加服务器' }}
+          </button>
+        </div>
+
+        <div class="space-y-2">
+          <div
+            v-for="p in profiles"
+            :key="p.id"
+            class="flex flex-wrap items-center justify-between gap-2 rounded-xl border px-3.5 py-2.5"
+            :class="
+              p.id === activeProfileId
+                ? 'border-indigo-300 bg-white dark:border-indigo-800 dark:bg-slate-900'
+                : 'border-slate-200 bg-white/70 dark:border-slate-800 dark:bg-slate-900/50'
+            "
+          >
+            <div class="min-w-0 flex-1">
+              <div class="flex flex-wrap items-center gap-2">
+                <span class="text-sm font-medium text-slate-900 dark:text-slate-100">
+                  {{ p.name }}
+                </span>
+                <span class="rounded-md bg-slate-100 px-1.5 py-0.5 text-[11px] text-slate-600 dark:bg-slate-800 dark:text-slate-400">
+                  {{ MODE_LABELS[p.mode] || p.mode }}
+                </span>
+                <span
+                  v-if="p.id === activeProfileId"
+                  class="rounded-full bg-emerald-100 px-2 py-0.5 text-[11px] font-medium text-emerald-700 dark:bg-emerald-950/70 dark:text-emerald-300"
+                >
+                  当前使用
+                </span>
+              </div>
+              <p class="mt-0.5 truncate text-xs text-slate-500 dark:text-slate-400">
+                {{ p.url || (desktop ? 'http://127.0.0.1:8000' : '当前网页同源地址') }}
+              </p>
+            </div>
+
+            <div class="flex shrink-0 items-center gap-1.5">
+              <button
+                v-if="p.id !== activeProfileId"
+                type="button"
+                class="rounded-lg bg-indigo-600 px-3 py-1 text-xs font-medium text-white hover:bg-indigo-500"
+                @click="switchProfile(p.id)"
+              >
+                切换
+              </button>
+              <button
+                v-if="p.id !== 'local'"
+                type="button"
+                class="rounded-lg border border-rose-200 px-2.5 py-1 text-xs font-medium text-rose-600 hover:bg-rose-50 dark:border-rose-900/60 dark:text-rose-400 dark:hover:bg-rose-950/40"
+                @click="handleDeleteProfile(p.id)"
+              >
+                删除
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <!-- 内联添加服务器表单 -->
+        <form
+          v-if="showAddProfile"
+          class="space-y-3 rounded-xl border border-slate-200 bg-white p-3.5 dark:border-slate-800 dark:bg-slate-900"
+          @submit.prevent="handleAddProfile"
+        >
+          <div class="grid gap-3 sm:grid-cols-3">
+            <label class="space-y-1">
+              <span class="text-xs font-medium text-slate-700 dark:text-slate-300">档案名称</span>
+              <input
+                v-model="newProfile.name"
+                type="text"
+                placeholder="例如：客厅 NAS"
+                class="w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs text-slate-900 focus:border-indigo-500 focus:bg-white focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+              />
+            </label>
+            <label class="space-y-1">
+              <span class="text-xs font-medium text-slate-700 dark:text-slate-300">运行方式</span>
+              <select
+                v-model="newProfile.mode"
+                class="w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs text-slate-900 focus:border-indigo-500 focus:bg-white focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+              >
+                <option value="docker">Docker / NAS</option>
+                <option value="lan">闲置电脑局域网</option>
+                <option value="android">旧安卓手机</option>
+                <option value="local">本机一体</option>
+              </select>
+            </label>
+            <label class="space-y-1">
+              <span class="text-xs font-medium text-slate-700 dark:text-slate-300">服务端地址</span>
+              <input
+                v-model="newProfile.url"
+                type="url"
+                placeholder="http://192.168.1.100:8001"
+                class="w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs text-slate-900 focus:border-indigo-500 focus:bg-white focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+              />
+            </label>
+          </div>
+
+          <p v-if="addProfileError" class="text-xs text-rose-600 dark:text-rose-400">
+            {{ addProfileError }}
+          </p>
+
+          <div class="flex justify-end gap-2">
+            <button
+              type="button"
+              class="rounded-lg border border-slate-200 px-3 py-1.5 text-xs text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
+              @click="showAddProfile = false"
+            >
+              取消
+            </button>
+            <button
+              type="submit"
+              class="rounded-lg bg-indigo-600 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-indigo-500"
+            >
+              添加档案
+            </button>
+          </div>
+        </form>
+      </div>
 
       <div>
         <label for="server-url" class="block text-sm font-medium text-slate-800 dark:text-slate-200">

@@ -10,13 +10,17 @@
 import logging
 import re
 import sqlite3
+import sys
 from pathlib import Path
 
 import aiosqlite
 
 logger = logging.getLogger(__name__)
 
-MIGRATIONS_DIR = Path(__file__).resolve().parent / "migrations"
+if getattr(sys, "frozen", False) and hasattr(sys, "_MEIPASS"):
+    MIGRATIONS_DIR = Path(sys._MEIPASS) / "app" / "migrations"
+else:
+    MIGRATIONS_DIR = Path(__file__).resolve().parent / "migrations"
 _MIGRATION_NAME = re.compile(r"^(\d+)_[\w-]+\.sql$")
 # 匹配开头的空白与注释（-- 单行注释、/* */ 块注释）
 _LEADING_COMMENTS = re.compile(r"^(?:\s+|--[^\n]*(?:\n|$)|/\*.*?\*/)*", re.DOTALL)

@@ -1,0 +1,23 @@
+# 适用于 NAS / Linux 服务器 / VPS 一键部署 AniPlay
+# 启动方式：docker compose up -d
+# 查看日志：docker compose logs -f
+
+services:
+  aniplay:
+    build: .
+    container_name: aniplay
+    restart: unless-stopped
+    ports:
+      # 宿主机端口:容器端口（如 8000 已被占用可改为 8080:8000）
+      - "8000:8000"
+    volumes:
+      # 持久化 SQLite 数据库与配置数据（请勿删除）
+      - ./data:/data
+      # 可选：挂载宿主机媒体库目录，便于后续整理或与 Jellyfin/qBittorrent 共享文件
+      # - /media:/media
+    environment:
+      # 监听地址保持 0.0.0.0，容器外部才能访问
+      - ANIPLAY_HOST=0.0.0.0
+      - ANIPLAY_DATA_DIR=/data
+      # 如需通过代理访问 Bangumi 等外部站点，取消下面注释并填写代理地址
+      # - ANIPLAY_PROXY=http://192.168.1.10:7890

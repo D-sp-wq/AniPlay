@@ -1,14 +1,33 @@
 <!-- 整体布局：顶部导航栏（品牌、页面导航、快捷搜索、主题切换、后端状态） + 页面内容 -->
 <script setup>
-import { ref } from 'vue'
+import { onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 
+import { isDesktopApp } from './api/client'
 import BackendStatus from './components/BackendStatus.vue'
+import OnboardingModal from './components/OnboardingModal.vue'
+import { isOnboarded } from './utils/profiles'
 import { getTheme, setTheme } from './utils/theme'
 
 const router = useRouter()
 const quickQuery = ref('')
 const theme = ref(getTheme())
+const showOnboarding = ref(false)
+
+function openOnboarding() {
+  showOnboarding.value = true
+}
+
+onMounted(() => {
+  if (!isOnboarded() && isDesktopApp()) {
+    showOnboarding.value = true
+  }
+  window.addEventListener('aniplay:open-onboarding', openOnboarding)
+})
+
+onBeforeUnmount(() => {
+  window.removeEventListener('aniplay:open-onboarding', openOnboarding)
+})
 
 const navLinks = [
   { to: '/', label: '新番日历' },
@@ -96,5 +115,7 @@ const themeIcons = {
     <main class="mx-auto max-w-6xl px-4 py-6">
       <RouterView />
     </main>
+
+    <OnboardingModal :open="showOnboarding" @close="showOnboarding = false" />
   </div>
 </template>
