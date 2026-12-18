@@ -25,6 +25,9 @@ import PasscodeSettings from '../components/PasscodeSettings.vue'
 import { getTheme, setTheme } from '../utils/theme'
 
 const desktop = isDesktopApp()
+// 页面本身就是由后端（手机上的 AniPlay）提供的：连接地址就是当前网址，没有“选服务器”这回事
+const servedByBackend = ['http:', 'https:'].includes(window.location.protocol)
+const backendOrigin = window.location.origin
 const serverUrlInput = ref(getStoredServerUrl())
 const theme = ref(getTheme())
 
@@ -295,6 +298,7 @@ onBeforeUnmount(() => {
       <div class="flex flex-wrap items-center justify-between gap-2">
         <h2 class="text-base font-bold text-slate-900 dark:text-slate-100">连接与外观</h2>
         <button
+          v-if="!servedByBackend"
           type="button"
           class="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs font-medium text-slate-600 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700"
           @click="reopenOnboarding"
@@ -303,6 +307,18 @@ onBeforeUnmount(() => {
         </button>
       </div>
 
+      <!-- 页面就是后端提供的：只说明当前连的是谁，不提供会误导人的“服务器档案” -->
+      <div
+        v-if="servedByBackend"
+        class="rounded-xl border border-emerald-200 bg-emerald-50 p-4 dark:border-emerald-900/60 dark:bg-emerald-950/40"
+      >
+        <p class="text-sm font-semibold text-emerald-900 dark:text-emerald-200">已连接到 AniPlay 服务</p>
+        <p class="mt-1 font-mono text-sm text-emerald-800 dark:text-emerald-300">{{ backendOrigin }}</p>
+        <p class="mt-2 text-xs text-emerald-800/80 dark:text-emerald-300/80">
+          这个页面就是由上面这个地址上的 AniPlay 提供的，不需要再设置服务器地址。想换一台设备？直接用浏览器或桌面端打开那台设备的地址即可。
+        </p>
+      </div>
+      <template v-else>
       <!-- 服务器档案（多端自由切换） -->
       <div class="space-y-3 rounded-xl border border-slate-200/80 bg-slate-50/70 p-4 dark:border-slate-800 dark:bg-slate-950/60">
         <div class="flex flex-wrap items-center justify-between gap-2">
@@ -506,6 +522,7 @@ onBeforeUnmount(() => {
       >
         {{ serverTestResult.message }}
       </div>
+      </template>
 
       <div class="border-t border-slate-100 pt-4 dark:border-slate-800">
         <span class="block text-sm font-medium text-slate-800 dark:text-slate-200">界面主题</span>
