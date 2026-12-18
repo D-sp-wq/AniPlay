@@ -3,11 +3,33 @@ const { spawn } = require('node:child_process')
 const fs = require('node:fs')
 const http = require('node:http')
 const path = require('node:path')
-const { app, BrowserWindow, shell } = require('electron')
+const { app, BrowserWindow, ipcMain, shell } = require('electron')
 
 const LOCAL_BACKEND_URL = 'http://127.0.0.1:8000/api/health'
 let backendProcess = null
 let mainWindow = null
+
+// 桌面端配置：<用户数据目录>/config.json，例如 {"serverUrl": "http://192.168.1.100:8001"}。
+// 写了 serverUrl，桌面端就只当“遥控器”直连那台服务（手机），不再启动自带的本机后端；
+// 没写则保持旧行为：自带本机后端，数据存在本机。
+function readDesktopConfig() {
+  try {
+    const raw = fs.readFileSync(path.join(app.getPath('userData'), 'config.json'), 'utf-8')
+    const parsed = JSON.parse(raw)
+    const serverUrl = typeof parsed.serverUrl === 'string' ? parsed.serverUrl.trim().replace(/\/+$/, '') : ''
+    return { serverUrl: /^https?:\/\//i.test(serverUrl) ? serverUrl : '' }
+  } catch {
+    return { serverUrl: '' }
+  }
+}
+
+ipcMain.on('aniplay:get-config', (event) => {
+  const { serverUrl } = readDesktopConfig()
+  event.returnValue = {
+    defaultServerUrl: serverUrl || 'http://127.0.0.1:8000',
+    configured: Boolean(serverUrl),
+  }
+})
 
 function checkLocalBackend() {
   return new Promise((resolve) => {
@@ -54,6 +76,7 @@ function findPythonExecutable(backendDir) {
 
 async function ensureLocalBackend() {
   if (process.env.ANIPLAY_NO_AUTO_BACKEND === '1') return
+  if (readDesktopConfig().serverUrl) return // 已配置远程服务（手机），不需要本机后端
   if (await checkLocalBackend()) return
 
   if (app.isPackaged) {

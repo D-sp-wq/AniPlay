@@ -128,6 +128,8 @@ export function deleteProfile(id) {
 }
 
 export function isOnboarded() {
+  // 桌面端已经配好了服务器地址（config.json），不需要再走新手引导
+  if (typeof window !== 'undefined' && window.aniplayDesktop?.configured) return true
   if (typeof localStorage === 'undefined') return false
   const val = localStorage.getItem(ONBOARDED_KEY)
   return val === '1' || val === 'true'

@@ -65,6 +65,7 @@ async def test_qb_pause_fallback_and_delete_preserves_files():
 
     qb = QBittorrentDownloader(
         base_url="http://127.0.0.1:8081",
+        password="secret",
         transport=httpx.MockTransport(handler),
     )
     await qb.pause("abc123")
@@ -116,4 +117,30 @@ async def test_qb_login_accepts_old_and_new_success_responses(login_response):
 async def test_qb_login_failures_give_clear_messages(login_response, expected):
     qb = _login_only_client(login_response)
     with pytest.raises(DownloaderError, match=expected):
+        await qb.test_connection()
+
+
+@pytest.mark.asyncio
+async def test_empty_password_works_when_qb_bypasses_local_auth():
+    """qBittorrent 对本机免密码时，不填密码也能用（不发登录请求）。"""
+    seen: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request.url.path)
+        if request.url.path == "/api/v2/app/version":
+            return httpx.Response(200, text="v5.3.1")
+        return httpx.Response(401)
+
+    qb = QBittorrentDownloader("http://qb", password="", transport=httpx.MockTransport(handler))
+    assert await qb.test_connection() == "v5.3.1"
+    assert "/api/v2/auth/login" not in seen
+
+
+@pytest.mark.asyncio
+async def test_empty_password_still_reports_login_failure_when_auth_required():
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(403 if request.url.path.endswith("version") else 401)
+
+    qb = QBittorrentDownloader("http://qb", password="", transport=httpx.MockTransport(handler))
+    with pytest.raises(DownloaderError, match="登录失败"):
         await qb.test_connection()

@@ -2,7 +2,7 @@
 <script setup>
 import { onMounted, ref } from 'vue'
 
-import { changePasscode, getAuthStatus } from '../api'
+import { changePasscode, getAuthStatus, setupPasscode } from '../api'
 import { setAuthToken } from '../api/client'
 
 const status = ref(null)
@@ -24,6 +24,7 @@ onMounted(async () => {
 async function submit() {
   message.value = ''
   error.value = ''
+  const adding = Boolean(status.value?.open_mode) // 现在没有口令：这次是第一次设置
   if (next.value.length < 6) {
     error.value = '新口令至少需要 6 个字符'
     return
@@ -34,11 +35,17 @@ async function submit() {
   }
   saving.value = true
   try {
-    const result = await changePasscode(current.value, next.value)
+    const result = adding
+      ? await setupPasscode(next.value)
+      : await changePasscode(current.value, next.value)
     setAuthToken(result.token)
     current.value = ''
     next.value = ''
     confirmNext.value = ''
+    if (adding) {
+      window.location.reload()
+      return
+    }
     message.value = '口令已修改。其他浏览器需要用新口令重新登录。'
   } catch (err) {
     error.value = err.message
@@ -60,7 +67,7 @@ function logout() {
     <div class="flex flex-wrap items-center justify-between gap-2">
       <h2 class="text-base font-bold text-slate-900 dark:text-slate-100">访问口令</h2>
       <button
-        v-if="status && !status.disabled"
+        v-if="status && !status.disabled && !status.open_mode"
         type="button"
         class="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs font-medium text-slate-600 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700"
         @click="logout"
@@ -69,7 +76,10 @@ function logout() {
       </button>
     </div>
 
-    <p v-if="status?.disabled" class="text-sm text-amber-700 dark:text-amber-400">
+    <p v-if="status?.open_mode" class="text-sm text-amber-700 dark:text-amber-400">
+      现在没有口令保护：同一网络里的任何人打开页面都能用。想加口令，在下面设置一个。
+    </p>
+    <p v-if="status?.disabled && !status?.open_mode" class="text-sm text-amber-700 dark:text-amber-400">
       当前已关闭口令校验（ANIPLAY_AUTH_DISABLED），仅限开发使用。
     </p>
     <p v-else-if="status?.from_env" class="text-sm text-slate-500 dark:text-slate-400">
@@ -79,8 +89,9 @@ function logout() {
       <p class="text-sm text-slate-500 dark:text-slate-400">
         修改后，已登录的其他浏览器会被要求重新输入新口令。
       </p>
-      <div class="grid gap-3 sm:grid-cols-3">
+      <div class="grid gap-3" :class="status?.open_mode ? 'sm:grid-cols-2' : 'sm:grid-cols-3'">
         <input
+          v-if="!status?.open_mode"
           v-model="current"
           type="password"
           autocomplete="current-password"
@@ -106,10 +117,10 @@ function logout() {
       <p v-if="message" class="text-sm text-emerald-600 dark:text-emerald-400">{{ message }}</p>
       <button
         type="submit"
-        :disabled="saving || !current || !next"
+        :disabled="saving || (!status?.open_mode && !current) || !next"
         class="rounded-lg bg-indigo-600 px-4 py-2 text-sm font-medium text-white hover:bg-indigo-500 disabled:opacity-60"
       >
-        {{ saving ? '保存中…' : '修改口令' }}
+        {{ saving ? '保存中…' : status?.open_mode ? '设置口令' : '修改口令' }}
       </button>
     </form>
   </section>

@@ -13,6 +13,7 @@ class AuthStatus(BaseModel):
     authenticated: bool  # 当前请求带的令牌是否有效
     disabled: bool  # 开发/测试时可关闭口令（ANIPLAY_AUTH_DISABLED）
     from_env: bool  # 口令是否来自环境变量（此时不能在页面里修改）
+    open_mode: bool = False  # 用户选了“不设口令”：任何人都能直接用
 
 
 class PasscodeBody(BaseModel):
@@ -52,6 +53,7 @@ async def auth_status(request: Request) -> AuthStatus:
         authenticated=auth.disabled or auth.check_token(extract_bearer_token(request)),
         disabled=auth.disabled,
         from_env=auth.from_env,
+        open_mode=auth.open_mode and not auth.configured,
     )
 
 
@@ -64,6 +66,15 @@ async def setup(request: Request, body: PasscodeBody) -> TokenResponse:
     if problem:
         raise HTTPException(status_code=422, detail=problem)
     return TokenResponse(token=await auth.set_passcode(body.passcode))
+
+
+@router.post("/skip", response_model=AuthStatus, summary="不设口令（仅在还没设置口令时可用）")
+async def skip_passcode(request: Request) -> AuthStatus:
+    auth = _auth(request)
+    if auth.configured:
+        raise HTTPException(status_code=409, detail="已经设置过口令了，不能跳过")
+    await auth.enable_open_mode()
+    return await auth_status(request)
 
 
 @router.post("/login", response_model=TokenResponse, summary="用口令登录，返回令牌")

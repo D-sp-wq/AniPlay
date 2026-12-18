@@ -37,6 +37,7 @@ def test_everything_is_locked_until_a_passcode_is_set(tmp_path):
             "authenticated": False,
             "disabled": False,
             "from_env": False,
+            "open_mode": False,
         }
 
 
@@ -264,3 +265,28 @@ def test_auth_disabled_flag_skips_checks(tmp_path):
     with TestClient(create_app(settings)) as client:
         assert client.get("/api/settings").status_code == 200
         assert client.get("/api/auth/status").json()["authenticated"] is True
+
+
+def test_skip_passcode_opens_the_api_and_survives_restart(tmp_path):
+    app, settings = make_app(tmp_path)
+    with TestClient(app) as client:
+        assert client.get("/api/downloads").status_code == 401
+        status = client.post("/api/auth/skip").json()
+        assert status["open_mode"] is True and status["authenticated"] is True
+        assert client.get("/api/downloads").status_code == 200
+    # 重启后仍然是开放模式
+    with TestClient(create_app(settings)) as client:
+        assert client.get("/api/downloads").status_code == 200
+
+
+def test_passcode_can_be_set_after_skipping_and_then_locks(tmp_path):
+    app, _ = make_app(tmp_path)
+    with TestClient(app) as client:
+        client.post("/api/auth/skip")
+        token = setup_token(client)
+        status = client.get("/api/auth/status").json()
+        assert status["open_mode"] is False and status["configured"] is True
+        assert client.get("/api/downloads").status_code == 401
+        assert client.get("/api/downloads", headers=bearer(token)).status_code == 200
+        # 已有口令后不能再跳过
+        assert client.post("/api/auth/skip").status_code == 409

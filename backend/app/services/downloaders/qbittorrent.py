@@ -46,6 +46,14 @@ class QBittorrentDownloader(BaseDownloader):
             yield client
 
     async def _login(self, client: httpx.AsyncClient) -> None:
+        if not self.password:
+            # 没填密码：qBittorrent 若对本机免密码（设置里的“跳过本机客户端验证”），不用登录就能用
+            try:
+                probe = await client.get("/api/v2/app/version")
+                if probe.status_code == 200:
+                    return
+            except httpx.HTTPError:
+                pass  # 连不上的错误交给下面的登录请求去报
         try:
             resp = await client.post(
                 "/api/v2/auth/login",

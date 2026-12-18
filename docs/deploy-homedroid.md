@@ -118,6 +118,13 @@ INFO:     Uvicorn running on http://127.0.0.1:8001 (Press CTRL+C to quit)
 - Jellyfin 通知失败不会影响整理结果，只会在整理记录里附一句提示。
 - 忘记 Jellyfin 管理员密码：登录页点 Forgot Password，PIN 在手机 `/var/lib/jellyfin/passwordreset*.json` 里；每次提交用户名都会换新 PIN。
 
+### 零配置使用（2026-12-18）
+
+- **qBittorrent 不用密码**：在 qB 设置里开启「对本机客户端跳过验证」（`bypass_local_auth`）。AniPlay 和 qB 在同一台手机上，AniPlay 的 qB 密码留空即可；局域网里别的设备访问 qB 网页仍然要密码。
+- **电脑/平板直接访问手机**：在手机的 `backend/.env`（`/srv/aniplay/backend/.env`，已被 git 忽略，重新部署不会丢）写一行 `ANIPLAY_HOST=0.0.0.0`。注意 homedroid 的环境变量页面是在内存里的，改 `deploys.json` 不会生效，要用这个 `.env`。
+- **口令可以跳过**：第一次打开时有「不设口令，直接使用」按钮（开放模式），之后可在「设置 → 访问口令」里补设。
+- **Mac 桌面端直连手机**：在 `~/Library/Application Support/aniplay-desktop/config.json` 写 `{"serverUrl": "http://<手机局域网 IP>:8001"}`，桌面端就不再启动自带后端，也跳过新手引导。
+
 ## 5. 常见问题
 
 - **手机重启后什么服务都没起来**：Android 的存储是加密的，重启后必须**先解锁一次**手机（输入锁屏密码），homedroid 和 Debian 里的服务才能启动。另外在小米 / HyperOS 等系统上，除了在 homedroid 内打开「Start on boot」，还需在系统设置里给 **homedroid** 开启**「自启动」**并将省电策略设为**「无限制」**。

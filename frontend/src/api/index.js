@@ -15,6 +15,11 @@ export function setupPasscode(passcode, options = {}) {
   return apiPost('/api/auth/setup', { passcode }, options)
 }
 
+// 不设口令（只在还没设置口令时可用）；之后随时可以在设置页设置
+export function skipPasscode(options = {}) {
+  return apiPost('/api/auth/skip', {}, options)
+}
+
 export function loginWithPasscode(passcode, options = {}) {
   return apiPost('/api/auth/login', { passcode }, options)
 }

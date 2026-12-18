@@ -44,7 +44,7 @@ logger = logging.getLogger("aniplay")
 
 # 不需要口令就能访问的接口：健康检查（只返回版本号）和口令本身的设置/登录
 _PUBLIC_API_PATHS = frozenset(
-    {"/api/health", "/api/auth/status", "/api/auth/setup", "/api/auth/login"}
+    {"/api/health", "/api/auth/status", "/api/auth/setup", "/api/auth/skip", "/api/auth/login"}
 )
 
 

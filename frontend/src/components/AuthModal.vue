@@ -2,7 +2,7 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 
-import { getAuthStatus, loginWithPasscode, setupPasscode } from '../api'
+import { getAuthStatus, loginWithPasscode, setupPasscode, skipPasscode } from '../api'
 import { setAuthToken } from '../api/client'
 
 const open = ref(false)
@@ -35,6 +35,20 @@ function showAgain() {
   confirmPasscode.value = ''
   error.value = ''
   refreshStatus()
+}
+
+async function skip() {
+  error.value = ''
+  submitting.value = true
+  try {
+    await skipPasscode()
+    open.value = false
+    window.location.reload()
+  } catch (err) {
+    error.value = err.message
+  } finally {
+    submitting.value = false
+  }
 }
 
 async function submit() {
@@ -139,6 +153,19 @@ onBeforeUnmount(() => {
       >
         {{ submitting ? '请稍候…' : isSetup ? '保存并进入' : '登录' }}
       </button>
+
+      <button
+        v-if="isSetup"
+        type="button"
+        :disabled="submitting"
+        class="w-full rounded-lg border border-slate-200 px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-60 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
+        @click="skip"
+      >
+        不设口令，直接使用（只在家里用）
+      </button>
+      <p v-if="isSetup" class="-mt-2 text-xs text-slate-500 dark:text-slate-400">
+        选这个就不会再要输入任何东西；以后想加口令，在「设置 → 访问口令」里加。
+      </p>
     </form>
   </div>
 </template>
