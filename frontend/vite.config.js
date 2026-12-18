@@ -11,6 +11,7 @@ import { defineConfig } from 'vite'
 const backendUrl = process.env.ANIPLAY_BACKEND_URL || 'http://127.0.0.1:8000'
 
 export default defineConfig({
+  base: './',
   plugins: [vue(), tailwindcss()],
   server: {
     host: '127.0.0.1',

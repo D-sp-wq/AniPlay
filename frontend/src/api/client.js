@@ -1,7 +1,46 @@
-// 所有后端请求都通过这里发出：统一处理超时和错误信息。
+// 所有后端请求都通过这里发出：统一处理服务器地址、超时和错误信息。
 // 页面里不要直接写 fetch，而是调用 src/api/index.js 里的函数。
 
 const TIMEOUT_MS = 30_000 // 后端去 Bangumi 拿数据最多等 15 秒，这里留足余量
+const SERVER_URL_KEY = 'aniplay:serverUrl'
+
+export function isDesktopApp() {
+  return typeof window !== 'undefined' && Boolean(window.aniplayDesktop)
+}
+
+export function getStoredServerUrl() {
+  if (typeof localStorage === 'undefined') return ''
+  return (localStorage.getItem(SERVER_URL_KEY) || '').trim().replace(/\/+$/, '')
+}
+
+export function getServerUrl() {
+  const stored = getStoredServerUrl()
+  if (stored) return stored
+  if (isDesktopApp()) {
+    return (window.aniplayDesktop.defaultServerUrl || 'http://127.0.0.1:8000').replace(/\/+$/, '')
+  }
+  return ''
+}
+
+export function setServerUrl(url) {
+  if (typeof localStorage === 'undefined') return ''
+  const normalized = (url || '').trim().replace(/\/+$/, '')
+  if (normalized) {
+    localStorage.setItem(SERVER_URL_KEY, normalized)
+  } else {
+    localStorage.removeItem(SERVER_URL_KEY)
+  }
+  return normalized
+}
+
+export function resolveApiUrl(path, overrideBaseUrl) {
+  const base =
+    overrideBaseUrl !== undefined
+      ? (overrideBaseUrl || '').trim().replace(/\/+$/, '')
+      : getServerUrl()
+  if (!base) return path
+  return `${base}${path}`
+}
 
 // 请求失败时抛出的错误，message 是可以直接显示给用户的中文说明
 export class ApiError extends Error {
@@ -12,9 +51,10 @@ export class ApiError extends Error {
   }
 }
 
-export async function apiGet(path, params = {}) {
+export async function apiGet(path, params = {}, options = {}) {
   const query = new URLSearchParams(params).toString()
-  const url = query ? `${path}?${query}` : path
+  const resolvedPath = resolveApiUrl(path, options.baseUrl)
+  const url = query ? `${resolvedPath}?${query}` : resolvedPath
 
   let response
   try {
@@ -26,7 +66,7 @@ export async function apiGet(path, params = {}) {
     if (error.name === 'TimeoutError') {
       throw new ApiError('请求超时，请稍后再试')
     }
-    throw new ApiError('连不上 AniPlay 后端，请确认后端已经启动')
+    throw new ApiError('连不上 AniPlay 后端，请确认后端已经启动或检查服务器地址')
   }
 
   if (!response.ok) {

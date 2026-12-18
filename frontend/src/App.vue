@@ -6,6 +6,7 @@ import BackendStatus from './components/BackendStatus.vue'
 const navLinks = [
   { to: '/', label: '新番日历' },
   { to: '/search', label: '搜索' },
+  { to: '/settings', label: '设置' },
 ]
 </script>
 

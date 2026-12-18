@@ -3,8 +3,8 @@
 import { apiGet } from './client'
 
 // 服务状态：{ status, version, schema_version }
-export function getHealth() {
-  return apiGet('/api/health')
+export function getHealth(options = {}) {
+  return apiGet('/api/health', {}, options)
 }
 
 // 本季新番每周放送表：{ days: [{ weekday, name, items: [...] }], fetched_at, stale }

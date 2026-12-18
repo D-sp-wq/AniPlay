@@ -1,0 +1,48 @@
+{
+  "name": "aniplay-desktop",
+  "version": "0.1.0",
+  "private": true,
+  "description": "AniPlay 跨平台桌面端（Mac / Windows）",
+  "main": "main.js",
+  "scripts": {
+    "build:frontend": "npm --prefix ../frontend run build",
+    "dev": "ANIPLAY_DESKTOP_DEV=1 electron .",
+    "start": "npm run build:frontend && electron .",
+    "build:mac": "npm run build:frontend && electron-builder --mac",
+    "build:win": "npm run build:frontend && electron-builder --win"
+  },
+  "devDependencies": {
+    "electron": "^35.0.0",
+    "electron-builder": "^25.1.8"
+  },
+  "build": {
+    "appId": "com.aniplay.desktop",
+    "productName": "AniPlay",
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "main.js",
+      "preload.js",
+      "package.json",
+      {
+        "from": "../frontend/dist",
+        "to": "renderer"
+      }
+    ],
+    "mac": {
+      "target": [
+        "dmg",
+        "dir"
+      ],
+      "identity": null,
+      "category": "public.app-category.entertainment"
+    },
+    "win": {
+      "target": [
+        "nsis",
+        "portable"
+      ]
+    }
+  }
+}

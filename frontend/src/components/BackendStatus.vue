@@ -1,6 +1,6 @@
 <!-- 导航栏右侧的小圆点：显示能否连上后端。绿色=正常，红色=连不上 -->
 <script setup>
-import { onMounted, ref } from 'vue'
+import { onBeforeUnmount, onMounted, ref } from 'vue'
 
 import { getHealth } from '../api'
 
@@ -20,7 +20,14 @@ async function check() {
   }
 }
 
-onMounted(check)
+onMounted(() => {
+  check()
+  window.addEventListener('aniplay:server-url-changed', check)
+})
+
+onBeforeUnmount(() => {
+  window.removeEventListener('aniplay:server-url-changed', check)
+})
 </script>
 
 <template>

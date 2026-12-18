@@ -12,6 +12,7 @@ from pathlib import Path
 
 import uvicorn
 from fastapi import FastAPI, HTTPException
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
@@ -40,6 +41,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             await app.state.http_client.aclose()
 
     app = FastAPI(title="AniPlay", version=__version__, lifespan=lifespan)
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=["*"],
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
     app.state.settings = settings
     # 防止重复请求 Bangumi：同时只刷新一次，失败后短时间内不反复重试
     app.state.calendar_guard = RefreshGuard()

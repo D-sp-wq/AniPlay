@@ -18,10 +18,12 @@ env/
 .mypy_cache/
 .ruff_cache/
 
-# Node / Frontend
+# Node / Frontend / Desktop
 node_modules/
 frontend/dist/
 frontend/.vite/
+desktop/release/
+desktop/dist/
 *.log
 npm-debug.log*
 pnpm-debug.log*

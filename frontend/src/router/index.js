@@ -8,11 +8,13 @@ import AnimeDetailView from '../views/AnimeDetailView.vue'
 import HomeView from '../views/HomeView.vue'
 import NotFoundView from '../views/NotFoundView.vue'
 import SearchView from '../views/SearchView.vue'
+import SettingsView from '../views/SettingsView.vue'
 
 const routes = [
   { path: '/', name: 'home', component: HomeView, meta: { title: '新番日历' } },
   { path: '/search', name: 'search', component: SearchView, meta: { title: '番剧搜索' } },
   { path: '/anime/:id', name: 'anime-detail', component: AnimeDetailView, meta: { title: '番剧详情' } },
+  { path: '/settings', name: 'settings', component: SettingsView, meta: { title: '设置' } },
   { path: '/:pathMatch(.*)*', name: 'not-found', component: NotFoundView, meta: { title: '页面不存在' } },
 ]
 

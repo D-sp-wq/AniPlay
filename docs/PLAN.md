@@ -233,7 +233,7 @@ flowchart TD
 - [ ] （可选）aria2 下载器适配器（基于 `aria2p`，对接 homedroid 的 aria2 模块）
 - [ ] （可选）在 Mac / Windows 电脑上独立运行：自带 `aria2c` 二进制管理、`.sh` / `.bat` 启动脚本
 - [ ] （可选）用 rclone 把整理好的番剧备份到 OneDrive / Google Drive
-- [ ] （可选）封装 Tauri 跨平台桌面外壳
+- [x] 跨平台桌面端（Mac / Windows 共用同一套 `frontend/` 代码，Electron 外壳在 `desktop/`）：支持配置服务器地址（本机或手机）、自动拉起本地后端、打包 `.app` / `.dmg`（Mac）与 `.exe`（Windows）
 
 ---
 
