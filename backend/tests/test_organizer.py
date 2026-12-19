@@ -345,3 +345,28 @@ def test_only_files_keeps_other_downloads_in_the_same_folder_untouched(tmp_path)
     plan = build_plan(dl, media, "Show", 1, only_files=[mine], download_dir=dl)
     execute_plan(plan)
     assert other.exists() and not mine.exists()
+
+
+def test_equal_size_different_bytes_survive(tmp_path):
+    src = touch(tmp_path / "X - 01.mkv", b"NEW")
+    dst = touch(tmp_path / "media/X/Season 01/X - S01E01.mkv", b"OLD")
+    for _ in range(2):
+        with pytest.raises(OrganizeError):
+            build_plan(src, tmp_path / "media", "X", 1)
+        with pytest.raises(OrganizeError):
+            move_file(src, dst)
+    assert (src.read_bytes(), dst.read_bytes()) == (b"NEW", b"OLD")
+
+
+def test_replay_refuses_replaced_source_or_destination(tmp_path):
+    src = touch(tmp_path / "X - 01.mkv", b"AAA")
+    plan = organizer.Plan.from_json(build_plan(src, tmp_path / "media", "X", 1).to_json())
+    src.write_bytes(b"BBB")
+    with pytest.raises(OrganizeError):
+        execute_plan(plan)
+    assert src.read_bytes() == b"BBB"
+    src.unlink()
+    dst = touch(plan.moves[0].dst, b"CCC")
+    with pytest.raises(OrganizeError):
+        execute_plan(plan)
+    assert dst.read_bytes() == b"CCC"

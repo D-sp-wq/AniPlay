@@ -13,6 +13,7 @@
 """
 
 import errno
+import hashlib
 import json
 import os
 import re
@@ -41,6 +42,14 @@ class PlannedMove:
     src: Path
     dst: Path
     kind: str  # "video" 或 "subtitle"
+    digest: str
+
+
+def _digest(path: Path) -> str:
+    if path.is_symlink() or not path.is_file():
+        raise OrganizeError(f"文件不存在或不是普通文件：{path}")
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
 @dataclass
@@ -52,7 +61,7 @@ class Plan:
         """存进数据库的“整理清单”：删掉种子之前先记下要做什么，中途崩溃后也能接着做完。"""
         return json.dumps(
             {
-                "moves": [{"src": str(m.src), "dst": str(m.dst), "kind": m.kind} for m in self.moves],
+                "moves": [{"src": str(m.src), "dst": str(m.dst), "kind": m.kind, "digest": m.digest} for m in self.moves],
                 "skipped": self.skipped,
             },
             ensure_ascii=False,
@@ -62,7 +71,7 @@ class Plan:
     def from_json(cls, text: str) -> "Plan":
         data = json.loads(text)
         return cls(
-            moves=[PlannedMove(Path(m["src"]), Path(m["dst"]), m["kind"]) for m in data["moves"]],
+            moves=[PlannedMove(Path(m["src"]), Path(m["dst"]), m["kind"], m.get("digest", "")) for m in data["moves"]],
             skipped=list(data.get("skipped", [])),
         )
 
@@ -118,9 +127,15 @@ def _list_files(source: Path) -> list[Path]:
     return sorted(path for path in source.rglob("*") if path.is_file())
 
 
-def _same_file_size(a: Path, b: Path) -> bool:
+def _same_contents(a: Path, b: Path) -> bool:
     try:
-        return a.stat().st_size == b.stat().st_size
+        if a.is_symlink() or b.is_symlink() or a.stat().st_size != b.stat().st_size:
+            return False
+        with a.open("rb") as left, b.open("rb") as right:
+            while block := left.read(1024 * 1024):
+                if block != right.read(len(block)):
+                    return False
+            return not right.read(1)
     except OSError:
         return False
 
@@ -233,7 +248,7 @@ def build_plan(
 
         file_stem = render_name(name_template, title_dir, season, episode)
         dst = season_dir / f"{file_stem}{video.suffix.lower()}"
-        if dst.exists() and not _same_file_size(video, dst):
+        if dst.exists() and not _same_contents(video, dst):
             plan.skipped.append(f"{video.name}：媒体库里已有同名的另一个文件（{dst.name}），已跳过，原文件保留在下载目录")
             continue
         if dst in used_destinations:
@@ -243,7 +258,7 @@ def build_plan(
             )
         used_destinations[dst] = video
         video_targets[video] = dst
-        plan.moves.append(PlannedMove(video, dst, "video"))
+        plan.moves.append(PlannedMove(video, dst, "video", _digest(video)))
 
     if not video_targets:
         detail = "；".join(plan.skipped) if plan.skipped else "里面没有视频文件"
@@ -260,11 +275,11 @@ def build_plan(
         if dst in used_destinations:
             plan.skipped.append(f"{sub.name}：目标字幕名重复，已跳过")
             continue
-        if dst.exists() and not _same_file_size(sub, dst):
+        if dst.exists() and not _same_contents(sub, dst):
             plan.skipped.append(f"{sub.name}：媒体库里已有同名的另一个字幕（{dst.name}），已跳过")
             continue
         used_destinations[dst] = sub
-        plan.moves.append(PlannedMove(sub, dst, "subtitle"))
+        plan.moves.append(PlannedMove(sub, dst, "subtitle", _digest(sub)))
 
     return plan
 
@@ -290,7 +305,7 @@ def move_file(src: Path, dst: Path) -> bool:
             return False  # 上一次整理时已经移过去了
         raise OrganizeError(f"源文件不见了：{src}")
     if dst.exists():
-        if _same_file_size(src, dst):
+        if _same_contents(src, dst):
             # 上次复制完成、但还没来得及删原文件就被打断了：目标是完整的，补删原文件即可
             try:
                 src.unlink()
@@ -316,6 +331,8 @@ def move_file(src: Path, dst: Path) -> bool:
         shutil.copy2(src, part)
         if part.stat().st_size != src.stat().st_size:
             raise OrganizeError(f"复制 {src.name} 后大小对不上，已保留原文件")
+        if not _same_contents(src, part) or dst.exists():
+            raise OrganizeError("复制校验失败或目标已存在，已保留原文件")
         os.replace(part, dst)
     except OSError as exc:
         raise OrganizeError(f"复制 {src.name} 失败：{exc.strerror or exc}") from exc
@@ -331,8 +348,13 @@ def move_file(src: Path, dst: Path) -> bool:
 
 def execute_plan(plan: Plan) -> list[Path]:
     """按计划移动文件，返回已经就位的目标文件。出错时抛 OrganizeError（已移动的不会撤销）。"""
+    if not plan.moves:
+        raise OrganizeError("整理清单为空，请手动核对")
     done: list[Path] = []
     for move in plan.moves:
+        current = move.src if move.src.exists() else move.dst
+        if not move.digest or _digest(current) != move.digest:
+            raise OrganizeError(f"文件已变更或旧清单缺少校验值，请手动核对：{current}")
         move_file(move.src, move.dst)
         done.append(move.dst)
     return done

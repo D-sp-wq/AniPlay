@@ -103,12 +103,17 @@ const resourceError = ref('')
 const resourceWarnings = ref([])
 const resources = ref([])
 
-async function loadSubscriptionState(bangumiId) {
+let detailSeq = 0
+const subscriptionReady = ref(false)
+
+async function loadSubscriptionState(bangumiId, seq) {
   try {
     const list = await getSubscriptions()
+    if (seq !== detailSeq) return
+    subscriptionReady.value = true
     subscription.value = list.find((s) => s.bangumi_id === Number(bangumiId)) || null
   } catch {
-    subscription.value = null
+    if (seq === detailSeq) subMessage.value = "无法读取订阅，请刷新重试"
   }
 }
 
@@ -136,12 +141,17 @@ async function runResourceSearch({ refresh = false } = {}) {
 
 async function loadDetail(id, { refresh = false } = {}) {
   if (!id) return
+  const seq = ++detailSeq
+  refresh = refresh && Boolean(detail.value)
   if (refresh && detail.value) {
     refreshing.value = true
     refreshError.value = ''
   } else {
     loading.value = true
     detail.value = null
+    subscription.value = null
+    subscriptionReady.value = false
+    subBusy.value = false
     error.value = ''
     const fromCard = window.history.state?.anime
     preview.value = fromCard && String(fromCard.id) === String(id) ? fromCard : null
@@ -159,39 +169,46 @@ async function loadDetail(id, { refresh = false } = {}) {
 
   try {
     const data = await getAnimeDetail(id, { refresh })
+    if (seq !== detailSeq) return
     detail.value = data
+    if (!subscriptionReady.value) loadSubscriptionState(data.id, seq)
     if (!refresh) {
       resourceQuery.value = data.title || data.name
       subRules.value = { ...emptyRules(), season: guessSeason(data.title || data.name) }
       showRules.value = false
       // 番剧信息到了就先显示页面；订阅状态和资源检索（走代理，可能要好几秒）在后台各自加载
-      loadSubscriptionState(data.id)
       runResourceSearch()
     }
   } catch (e) {
+    if (seq !== detailSeq) return
     if (detail.value) {
       refreshError.value = e.message
     } else {
       error.value = e.message
     }
   } finally {
-    loading.value = false
-    refreshing.value = false
+    if (seq === detailSeq) {
+      loading.value = false
+      refreshing.value = false
+    }
   }
 }
 
 async function toggleSubscription() {
-  if (!detail.value || subBusy.value) return
+  if (!detail.value || subBusy.value || !subscriptionReady.value) return
+  if (subscription.value && subscription.value.bangumi_id !== detail.value.id) return
+  const subject = detail.value.id
   subBusy.value = true
   subMessage.value = ''
   try {
     if (subscription.value) {
       await deleteSubscription(subscription.value.id)
+      if (subject !== detail.value?.id) return
       subscription.value = null
       subMessage.value = '已取消追番'
     } else {
       const rules = subRules.value
-      subscription.value = await createSubscription({
+      const created = await createSubscription({
         bangumi_id: detail.value.id,
         title: detail.value.title,
         poster_url: detail.value.cover_large || detail.value.cover,
@@ -200,26 +217,27 @@ async function toggleSubscription() {
         max_episode: detail.value.eps || detail.value.total_episodes || 0,
         episode_offset: Math.max(0, Math.floor(Number(rules.episode_offset)) || 0),
         search_keyword: rules.search_keyword,
-        // 规则没填时，沿用下面资源列表里点选的字幕组 / 清晰度
-        subgroup_filter: rules.subgroup_filter || selectedSubgroup.value,
-        resolution_filter: rules.resolution_filter || selectedResolution.value,
+        subgroup_filter: rules.subgroup_filter,
+        resolution_filter: rules.resolution_filter,
         include_keywords: rules.include_keywords,
         exclude_keywords: rules.exclude_keywords,
       })
+      if (subject !== detail.value?.id) return
+      subscription.value = created
       showRules.value = false
       subMessage.value = '已加入追番列表，正在检查资源…'
       // 马上检查一次：符合规则的最新一集会自动开始下载，之后每集自动下载
       try {
         const result = await checkSubscription(subscription.value.id)
-        subMessage.value = `已加入追番列表。${result.message}`
+        if (subject === detail.value?.id) subMessage.value = `已加入追番列表。${result.message}`
       } catch (e) {
-        subMessage.value = `已加入追番列表，但检查失败：${e.message}（稍后会自动重试）`
+        if (subject === detail.value?.id) subMessage.value = `已加入追番列表，但检查失败：${e.message}（稍后会自动重试）`
       }
     }
   } catch (e) {
-    subMessage.value = e.message
+    if (subject === detail.value?.id) subMessage.value = e.message
   } finally {
-    subBusy.value = false
+    if (subject === detail.value?.id) subBusy.value = false
   }
 }
 
@@ -377,7 +395,7 @@ watch(
               <div class="flex flex-wrap items-center gap-2">
                 <button
                   type="button"
-                  :disabled="subBusy"
+                  :disabled="subBusy || !subscriptionReady"
                   class="inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-sm font-medium transition disabled:opacity-60"
                   :class="
                     subscription

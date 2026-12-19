@@ -100,7 +100,7 @@ async def _organize_task_locked(app: Any, task_id: int) -> OrganizeOutcome:
             try:
                 journal = Plan.from_json(row["organize_plan"])
             except (ValueError, KeyError, TypeError):
-                journal = None
+                return await _fail(db, task_id, "整理清单损坏，请手动核对文件")
 
         # 1. 向 qBittorrent 确认下载状态
         live: TorrentStatus | None = None
@@ -156,13 +156,20 @@ async def _organize_task_locked(app: Any, task_id: int) -> OrganizeOutcome:
                 plan = journal
             else:
                 only_files: list[Path] | None = None
-                if live is not None:
+                if not source_text or live is None:
+                    return await _fail(db, task_id, "无法核实文件归属，已停止整理")
+                if not source.is_file():
                     try:
                         names = await qb.list_files(live.gid)
-                        base = Path(live.save_path) if live.save_path else source.parent
-                        only_files = [base / name for name in names] or None
-                    except DownloaderError:
-                        only_files = None  # 查不到就退回扫描目录（下载目录本身会被拒绝）
+                    except DownloaderError as exc:
+                        return await _fail(db, task_id, f"查询文件清单失败，请重试：{exc}", finished=True)
+                    base = Path(live.save_path) if live.save_path else source.parent
+                    only_files = [base / name for name in names]
+                    if not only_files or any(
+                        not path.resolve().is_relative_to(source.resolve()) or path.is_symlink()
+                        for path in only_files
+                    ):
+                        return await _fail(db, task_id, "文件清单为空或路径不属于此任务", finished=True)
                 try:
                     plan = await asyncio.to_thread(
                         build_plan,

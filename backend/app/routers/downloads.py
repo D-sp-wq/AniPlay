@@ -106,7 +106,7 @@ async def list_downloads(
     items: list[DownloadTaskItem] = []
     for row in rows:
         info_hash = (row["info_hash"] or "").lower() or None
-        live = qb_map.get(info_hash) if info_hash else None
+        live = qb_map.get(info_hash) if info_hash and row["organize_status"] != "done" else None
         status = download_service.map_qb_state(live.state, live.progress) if live else str(row["status"])
         error_message = row["error_message"]
         if live is not None and status == "failed" and not error_message:
@@ -223,7 +223,7 @@ async def create_download(request: Request, body: CreateDownloadRequest) -> Down
 
 async def _get_task_or_404(db, task_id: int):
     async with db.execute(
-        "SELECT id, info_hash, external_gid FROM download_tasks WHERE id = ?", (task_id,)
+        "SELECT id, info_hash, external_gid, organize_status, created_at FROM download_tasks WHERE id = ?", (task_id,)
     ) as cursor:
         row = await cursor.fetchone()
     if row is None:
@@ -282,6 +282,11 @@ async def delete_download(
     delete_files: bool = Query(False, description="是否同时删除本地已下载文件"),
     force: bool = Query(False, description="qBittorrent 连不上时，只删除 AniPlay 里的记录"),
 ) -> dict[str, str]:
+    async with request.app.state.organize_lock:
+        return await _delete_locked(request, task_id, delete_files, force)
+
+
+async def _delete_locked(request: Request, task_id: int, delete_files: bool, force: bool) -> dict[str, str]:
     db = await connect(request.app.state.settings.db_path)
     try:
         row = await _get_task_or_404(db, task_id)
@@ -294,11 +299,19 @@ async def delete_download(
                 "如果文件已经不在了，可以强制删除这条记录",
             )
         target_hash = row["external_gid"] or row["info_hash"]
-        if target_hash:
-            app_settings = await read_app_settings(db)
+        history = row["organize_status"] == "done"
+        if delete_files and (history or force or not target_hash):
+            raise HTTPException(status_code=409, detail="只能删除记录，不能从历史任务删除文件")
+        if target_hash and not history and not force:
+            qb = download_service.build_qb(await read_app_settings(db))
             try:
-                # qBittorrent 里没有这个种子时也算成功（只是记录要清掉）
-                await download_service.build_qb(app_settings).delete(str(target_hash), delete_files=delete_files)
+                if delete_files:
+                    live = next((t for t in await qb.list_torrents() if t.gid == target_hash), None)
+                    created = datetime.fromisoformat(row["created_at"]).replace(tzinfo=timezone.utc)
+                    if (not live or live.category != "aniplay" or not live.added_on
+                            or abs(live.added_on - created.timestamp()) > 60):
+                        raise HTTPException(status_code=409, detail="无法确认下载归属，请在 qBittorrent 核对文件")
+                await qb.delete(str(target_hash), delete_files=delete_files)
             except DownloaderError as exc:
                 if not force:
                     # 不能一声不吭地把记录删掉：qBittorrent 里的种子还在，会变成没人管的孤儿

@@ -565,3 +565,37 @@ async def test_sync_never_marks_an_already_organized_task_failed(env):
     finally:
         await db.close()
     assert row(env, task_id)["status"] == "organized"
+
+
+def test_file_list_timeout_never_scans_other_downloads(env):
+    shared = env.dl / "shared"
+    shared.mkdir(parents=True)
+    mine = shared / "Show - 05.mkv"
+    other = shared / "Other - 06.mkv"
+    mine.write_bytes(b"mine")
+    other.write_bytes(b"other")
+    env.qb.torrents = [torrent(shared)]
+    tid = add_task(env, show_title="Show")
+
+    async def unavailable(gid):
+        raise DownloaderError("timeout")
+
+    async def recovered(gid):
+        return ["shared/Show - 05.mkv"]
+
+    url = f"/api/downloads/{tid}/organize"
+    env.qb.list_files = unavailable
+    assert env.client.post(url).json()["status"] == "failed"
+    assert not env.events and mine.exists() and other.exists()
+    env.qb.list_files = recovered
+    assert env.client.post(url).json()["status"] == "done"
+    assert not mine.exists() and other.read_bytes() == b"other"
+
+
+def test_history_cannot_control_readded_torrent(env):
+    tid = add_task(env, organize_status="done", status="organized")
+    env.qb.torrents = [torrent(make_download(env))]
+    url = f"/api/downloads/{tid}"
+    assert env.client.delete(url + "?delete_files=true").status_code == 409
+    assert env.client.delete(url).status_code == 200
+    assert env.events == [] and env.qb.torrents

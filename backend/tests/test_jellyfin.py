@@ -257,3 +257,11 @@ async def test_organize_notifies_jellyfin_without_failing_on_errors(tmp_path, mo
             outcome = await organize_service.organize_task(app, task_id)
             assert outcome.status == "done" and expect in outcome.message
     assert calls == ["http://jf:8096", "http://jf:8096"]
+
+
+def test_mixed_library_is_not_removable(env):
+    configure(env)
+    env.fake.libraries = [lib("Mixed", "/media/Downloads", "/media/Photos")]
+    assert not env.client.get("/api/jellyfin/status").json()["libraries"][0]["inside_download_dir"]
+    assert env.client.post("/api/jellyfin/library/remove", json={"name":"Mixed"}).status_code == 400
+    assert len(env.fake.libraries) == 1

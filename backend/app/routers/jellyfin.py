@@ -63,7 +63,7 @@ async def status(request: Request) -> JellyfinStatus:
             name=lib.name,
             paths=lib.paths,
             covers_media_dir=any(path_covers(p, cfg.media_dir) for p in lib.paths),
-            inside_download_dir=any(path_inside(p, cfg.download_dir) for p in lib.paths),
+            inside_download_dir=bool(lib.paths) and all(path_inside(p, cfg.download_dir) for p in lib.paths),
         )
         for lib in libraries
     ]
@@ -114,7 +114,7 @@ async def remove_library(request: Request, body: RemoveLibraryRequest) -> Action
         if target is None:
             raise HTTPException(status_code=404, detail="没有找到这个媒体库")
         # 只允许移除指向下载目录的媒体库，不让这个接口误删用户的其他媒体库
-        if not any(path_inside(p, cfg.download_dir) for p in target.paths) or any(
+        if not target.paths or not all(path_inside(p, cfg.download_dir) for p in target.paths) or any(
             path_covers(p, cfg.media_dir) for p in target.paths
         ):
             raise HTTPException(status_code=400, detail="只能移除指向下载目录的媒体库")

@@ -150,6 +150,7 @@ class QBittorrentDownloader(BaseDownloader):
                     upspeed=int(item.get("upspeed") or 0),
                     save_path=str(item.get("save_path") or ""),
                     content_path=str(item.get("content_path") or ""),
+                    added_on=int(item.get("added_on") or 0),
                     category=str(item.get("category") or ""),
                 )
             )

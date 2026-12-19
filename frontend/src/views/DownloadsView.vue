@@ -124,6 +124,9 @@ async function handleOrganize(task) {
 }
 
 async function handleDelete(task, deleteFiles = false) {
+  const history = task.organize_status === 'done'
+  const action = history ? '只删除历史记录，保留媒体库文件' : deleteFiles ? '从下载器移除任务并删除下载文件（无法撤销）' : '移除下载任务，保留文件'
+  if (!window.confirm(`${action}？\n${task.raw_title}`)) return
   busyId.value = task.id
   try {
     await deleteDownload(task.id, { deleteFiles })
@@ -350,9 +353,9 @@ onBeforeUnmount(stopPolling)
               type="button"
               :disabled="busyId === task.id"
               class="rounded-lg border border-rose-200 px-2.5 py-1 text-xs text-rose-600 hover:bg-rose-50 disabled:opacity-50 dark:border-rose-900/60 dark:text-rose-400 dark:hover:bg-rose-950/40"
-              @click="handleDelete(task, true)"
+              @click="handleDelete(task, task.organize_status !== 'done')"
             >
-              彻底删除
+              {{ task.organize_status === 'done' ? '删除历史记录' : '删种及下载文件' }}
             </button>
           </div>
         </div>
