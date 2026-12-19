@@ -9,7 +9,7 @@
 - 先生成完整计划再动手：只要计划有问题（找不到视频、目标冲突），一个文件都不会动。
 - 绝不覆盖已存在的文件，也不删除任何有内容的目录。
 - 不使用硬链接（proot 里没有真正的硬链接）：同一文件系统用重命名，跨文件系统用
-  “先复制、校验大小、再删原文件”。
+  “先复制、校验内容、再删原文件”。
 """
 
 import errno
@@ -19,6 +19,7 @@ import os
 import re
 import shutil
 import string
+import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -81,7 +82,7 @@ def sanitize_name(name: str, fallback: str = "未命名") -> str:
     """把番名变成各平台都能用的文件夹/文件名。"""
     cleaned = _ILLEGAL_CHARS.sub(" ", name)
     cleaned = re.sub(r"\s+", " ", cleaned).strip(" .")
-    cleaned = cleaned[:_MAX_NAME_LENGTH].rstrip(" .")
+    cleaned = cleaned[:_MAX_NAME_LENGTH].encode("utf-8")[:220].decode("utf-8", "ignore").rstrip(" .")
     return cleaned or fallback
 
 
@@ -185,8 +186,15 @@ def render_name(template: str, title: str, season: int, episode: int) -> str:
         template = validate_name_template(template)
     except ValueError:
         template = DEFAULT_NAME_TEMPLATE
-    name = template.format(title=title, season=f"{season:02d}", episode=f"{episode:02d}")
-    return sanitize_name(name, fallback=f"{title} - S{season:02d}E{episode:02d}")
+    # 只缩短标题，给扩展名、语言标签和复制临时后缀留出空间。
+    title = sanitize_name(title)
+    while True:
+        name = template.format(title=title, season=f"{season:02d}", episode=f"{episode:02d}")
+        if len(name) <= _MAX_NAME_LENGTH and len(name.encode("utf-8")) <= 210:
+            return sanitize_name(name)
+        if not title:
+            raise OrganizeError("模板固定部分过长，请缩短模板")
+        title = title[:-1].rstrip(" .")
 
 
 def build_plan(
@@ -297,11 +305,13 @@ def _match_subtitle(
 ) -> tuple[Path, Path] | None:
     """字幕和视频文件名开头一致（如 x.mkv 与 x.sc.ass），或整个下载里只有一个视频时配对。"""
     same_folder = [(v, d) for v, d in video_targets.items() if v.parent == sub.parent]
-    for video, dst in same_folder:
-        if sub.name.startswith(video.stem):
+    for video, dst in sorted(same_folder, key=lambda pair: len(pair[0].stem), reverse=True):
+        if sub.name.startswith(video.stem + "."):
             return video, dst
     if len(video_targets) == 1:
         video, dst = next(iter(video_targets.items()))
+        if sub.name.startswith(video.stem) and sub.name[len(video.stem):][:1].isdigit():
+            return None
         return video, dst
     return None
 
@@ -334,8 +344,10 @@ def move_file(src: Path, dst: Path) -> bool:
             raise OrganizeError(f"移动 {src.name} 失败：{exc.strerror or exc}") from exc
 
     # 跨文件系统：先复制到临时名，校验大小，再改成正式名，最后才删原文件
-    part = dst.with_name(dst.name + _PART_SUFFIX)
+    part = None
     try:
+        with tempfile.NamedTemporaryFile(dir=dst.parent, suffix=_PART_SUFFIX, delete=False) as tmp:
+            part = Path(tmp.name)
         shutil.copy2(src, part)
         if part.stat().st_size != src.stat().st_size:
             raise OrganizeError(f"复制 {src.name} 后大小对不上，已保留原文件")
@@ -345,7 +357,7 @@ def move_file(src: Path, dst: Path) -> bool:
     except OSError as exc:
         raise OrganizeError(f"复制 {src.name} 失败：{exc.strerror or exc}") from exc
     finally:
-        if part.exists():
+        if part is not None:
             part.unlink(missing_ok=True)
     try:
         src.unlink()

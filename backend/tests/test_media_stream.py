@@ -74,6 +74,7 @@ async def test_stream_matches_episode_in_organized_dir_and_supports_range(tmp_pa
         assert info.status_code == 200
         data = info.json()
         assert data["filename"] == "Show - S01E02.mp4"
+        assert client.get(f"/api/downloads/{task_id}/play-info?episode=1").status_code == 404
         assert data["stream_path"] == f"/api/downloads/{task_id}/stream"
 
         resp = client.get(data["stream_path"], headers={"Range": "bytes=4-7"})

@@ -370,3 +370,34 @@ def test_replay_refuses_replaced_source_or_destination(tmp_path):
     with pytest.raises(OrganizeError):
         execute_plan(plan)
     assert dst.read_bytes() == b"CCC"
+
+
+def test_subtitle_stem_boundary(tmp_path):
+    files = [touch(tmp_path / name) for name in ("X - 1.mkv","X - 10.mkv","X - 11.mkv","X - 10.zh.ass","X - 11.en.srt")]
+    for order in (files, files[::-1]):
+        plan = build_plan(tmp_path, tmp_path.parent / "media", "X", 1, only_files=order)
+        assert {m.dst.name for m in plan.moves if m.kind=="subtitle"} == {
+            "X - S01E10.zh.ass", "X - S01E11.en.srt"}
+
+
+@pytest.mark.parametrize("title", ["A"*120, "很长的番名"*50, "あ"*120])
+def test_long_name_keeps_episode_numbers(tmp_path, title):
+    folder = tmp_path / "dl"
+    for n in ("01","02"):
+        touch(folder / f"X - {n}.mkv")
+        touch(folder / f"X - {n}.zh.ass")
+    done = execute_plan(build_plan(folder, tmp_path / "media", title, 1))
+    assert len(set(done)) == 4
+    assert all(len(x.name.encode()) <= 255 and "S01E0" in x.name for x in done)
+
+
+def test_cross_device_same_size_corruption_keeps_original(tmp_path, monkeypatch):
+    _force_cross_device(monkeypatch)
+    src = touch(tmp_path / "original.mkv", b"aaa")
+    dst = tmp_path / "out" / "video.mkv"
+    existing = touch(dst.with_name(dst.name + organizer._PART_SUFFIX), b"previous")
+    monkeypatch.setattr(organizer.shutil, "copy2", lambda src, part: Path(part).write_bytes(b"bbb"))
+    with pytest.raises(OrganizeError):
+        move_file(src, dst)
+    assert src.read_bytes() == b"aaa" and not dst.exists()
+    assert existing.read_bytes() == b"previous"

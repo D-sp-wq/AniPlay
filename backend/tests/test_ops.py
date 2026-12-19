@@ -89,3 +89,26 @@ def test_bad_config_prints_which_setting_without_echoing_the_value(monkeypatch, 
     err = capsys.readouterr().err
     assert "passcode" in err.lower() and "至少需要 6 个字符" in err
     assert "abc" not in err.replace("abcdefghijklmnopqrstuvwxyz", "")
+
+
+def test_same_second_backups_are_independent(tmp_path, monkeypatch):
+    from app import backup
+
+    instant = backup.datetime.now(backup.timezone.utc)
+
+    class Frozen(backup.datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return instant
+
+    monkeypatch.setattr(backup, "datetime", Frozen)
+    db = tmp_path / "aniplay.db"
+    make_db(db)
+    first = backup_database(db)
+    with sqlite3.connect(db) as con:
+        con.execute("INSERT INTO t VALUES ('next')")
+    second = backup_database(db)
+    assert first != second and set(list_backups(db)) == {first, second}
+    for snapshot, n in [(first, 1), (second, 2)]:
+        with sqlite3.connect(snapshot) as con:
+            assert con.execute("SELECT COUNT(*) FROM t").fetchone()[0] == n

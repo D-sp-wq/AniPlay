@@ -1,3 +1,4 @@
+import { preferenceStore } from '../utils/storage.js'
 // 外部播放器工具：按设备保存偏好播放器，并生成各平台拉起协议链接。
 import { getServerUrl, isDesktopApp } from '../api/client'
 
@@ -29,16 +30,16 @@ export function detectDefaultPlayer() {
 }
 
 export function getPlayerPreference() {
-  if (typeof localStorage === 'undefined') return detectDefaultPlayer()
-  const stored = localStorage.getItem(PLAYER_KEY)
+  if (typeof preferenceStore === 'undefined') return detectDefaultPlayer()
+  const stored = preferenceStore.getItem(PLAYER_KEY)
   if (stored && PLAYER_OPTIONS.some((p) => p.id === stored)) return stored
   return detectDefaultPlayer()
 }
 
 export function setPlayerPreference(playerId) {
-  if (typeof localStorage === 'undefined') return playerId
+  if (typeof preferenceStore === 'undefined') return playerId
   if (PLAYER_OPTIONS.some((p) => p.id === playerId)) {
-    localStorage.setItem(PLAYER_KEY, playerId)
+    preferenceStore.setItem(PLAYER_KEY, playerId)
   }
   return playerId
 }

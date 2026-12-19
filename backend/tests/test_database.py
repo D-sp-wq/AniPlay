@@ -163,3 +163,31 @@ async def test_backup_failure_stops_migration(tmp_path, monkeypatch):
     finally:
         await conn.close()
     assert await init_db(db, tmp_path) == 2
+
+
+async def test_upgrade_existing_v6_keeps_history_and_readable_backup(tmp_path):
+    import sqlite3
+    from app.backup import list_backups
+
+    db = tmp_path / "example.db"
+    for n, path in list_migrations():
+        if n <= 6:
+            (tmp_path / path.name).write_bytes(path.read_bytes())
+    assert await init_db(db, tmp_path) == 6
+    with sqlite3.connect(db) as conn:
+        conn.execute("INSERT INTO subscriptions (bangumi_id,title,season,baseline_done) VALUES (1,'X',2,1)")
+        conn.execute("INSERT INTO subscription_seen (subscription_id,resource_key,episode_key,title,kind) "
+                     "VALUES (1,'k','8','X','downloaded')")
+        conn.execute("INSERT INTO download_tasks (subscription_id,raw_title,episode,magnet_or_torrent,status) "
+                     "VALUES (1,'X','08','url','organized')")
+    for _ in range(2):
+        assert await init_db(db) == list_migrations()[-1][0]
+    [before] = list_backups(db)
+    with sqlite3.connect(before) as old, sqlite3.connect(db) as new:
+        assert old.execute("SELECT version FROM schema_version").fetchone() == (6,)
+        assert old.execute("SELECT raw_title FROM download_tasks").fetchone() == ("X",)
+        assert new.execute("SELECT season,start_episode FROM subscriptions").fetchone() == (2,8)
+        assert new.execute("SELECT season FROM subscription_seen").fetchone() == (2,)
+        assert new.execute("SELECT season,episode FROM task_episodes").fetchall() == [(2,"08")]
+        assert new.execute("PRAGMA integrity_check").fetchone() == ("ok",)
+        assert not new.execute("PRAGMA foreign_key_check").fetchall()

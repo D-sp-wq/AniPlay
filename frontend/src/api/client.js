@@ -1,3 +1,4 @@
+import { preferenceStore } from '../utils/storage.js'
 // 所有后端请求都通过这里发出：统一处理服务器地址、超时和错误信息。
 // 页面里不要直接写 fetch，而是调用 src/api/index.js 里的函数。
 
@@ -9,8 +10,8 @@ export function isDesktopApp() {
 }
 
 export function getStoredServerUrl() {
-  if (typeof localStorage === 'undefined') return ''
-  return (localStorage.getItem(SERVER_URL_KEY) || '').trim().replace(/\/+$/, '')
+  if (typeof preferenceStore === 'undefined') return ''
+  return (preferenceStore.getItem(SERVER_URL_KEY) || '').trim().replace(/\/+$/, '')
 }
 
 export function getServerUrl() {
@@ -26,12 +27,12 @@ export function getServerUrl() {
 }
 
 export function setServerUrl(url) {
-  if (typeof localStorage === 'undefined') return ''
+  if (typeof preferenceStore === 'undefined') return ''
   const normalized = (url || '').trim().replace(/\/+$/, '')
   if (normalized) {
-    localStorage.setItem(SERVER_URL_KEY, normalized)
+    preferenceStore.setItem(SERVER_URL_KEY, normalized)
   } else {
-    localStorage.removeItem(SERVER_URL_KEY)
+    preferenceStore.removeItem(SERVER_URL_KEY)
   }
   return normalized
 }
@@ -45,16 +46,16 @@ function tokenKey(baseUrl) {
 }
 
 export function getAuthToken(baseUrl) {
-  if (typeof localStorage === 'undefined') return ''
-  return localStorage.getItem(tokenKey(baseUrl)) || ''
+  if (typeof preferenceStore === 'undefined') return ''
+  return preferenceStore.getItem(tokenKey(baseUrl)) || ''
 }
 
 export function setAuthToken(token, baseUrl) {
-  if (typeof localStorage === 'undefined') return
+  if (typeof preferenceStore === 'undefined') return
   if (token) {
-    localStorage.setItem(tokenKey(baseUrl), token)
+    preferenceStore.setItem(tokenKey(baseUrl), token)
   } else {
-    localStorage.removeItem(tokenKey(baseUrl))
+    preferenceStore.removeItem(tokenKey(baseUrl))
   }
 }
 

@@ -2,7 +2,6 @@
 
 import mimetypes
 from urllib.parse import urlencode
-from datetime import datetime, timedelta, timezone
 
 from fastapi import APIRouter, HTTPException, Path, Query, Request
 from fastapi.responses import FileResponse
@@ -68,6 +67,7 @@ class DownloadTaskItem(BaseModel):
 
 class DownloadListResponse(BaseModel):
     items: list[DownloadTaskItem]
+    has_more: bool
     qb_connected: bool
     qb_error: str | None = None
 
@@ -75,6 +75,8 @@ class DownloadListResponse(BaseModel):
 @router.get("", response_model=DownloadListResponse, summary="获取下载任务列表")
 async def list_downloads(
     request: Request,
+    attention: bool = Query(False),
+    offset: int = Query(0, ge=0),
     limit: int = Query(300, ge=1, le=1000, description="最多返回多少条（新的在前）"),
 ) -> DownloadListResponse:
     db = await connect(request.app.state.settings.db_path)
@@ -85,12 +87,13 @@ async def list_downloads(
             SELECT id, subscription_id, bangumi_id, raw_title, episode, magnet_or_torrent,
                    info_hash, downloader, external_gid, status, progress, size_bytes,
                    file_path, error_message, created_at,
-                   show_title, season, organize_status, organize_error, organized_path, organize_note
+                   show_title, season, organize_status, organize_error, organized_path, organize_note, organize_plan
             FROM download_tasks
+            WHERE (? = 0 OR status = 'failed' OR organize_status = 'failed')
             ORDER BY id DESC
-            LIMIT ?
+            LIMIT ? OFFSET ?
             """,
-            (limit,),
+            (int(attention), limit + 1, offset),
         ) as cursor:
             rows = await cursor.fetchall()
     finally:
@@ -107,14 +110,15 @@ async def list_downloads(
         qb_error = str(exc)
 
     items: list[DownloadTaskItem] = []
-    for row in rows:
+    for row in rows[:limit]:
         info_hash = (row["info_hash"] or "").lower() or None
         live = qb_map.get(info_hash) if info_hash and row["organize_status"] != "done" else None
         status = download_service.map_qb_state(live.state, live.progress) if live else str(row["status"])
         error_message = row["error_message"]
         if live is not None and status == "failed" and not error_message:
             error_message = f"qBittorrent 报告出错（状态：{live.state}）。常见原因：下载目录不可写、磁盘已满或文件被移走"
-        if live is None and qb_connected and status == "downloading" and download_service.is_stale(row["created_at"]):
+        if (live is None and qb_connected and status == "downloading"
+                and not row["organize_plan"] and download_service.is_stale(row["created_at"])):
             # qBittorrent 里根本没有这个任务（添加时静默失败），不要永远显示“下载中 0%”
             status = "failed"
             error_message = error_message or download_service.STALE_MESSAGE
@@ -149,7 +153,7 @@ async def list_downloads(
             )
         )
 
-    return DownloadListResponse(items=items, qb_connected=qb_connected, qb_error=qb_error)
+    return DownloadListResponse(items=items, has_more=len(rows) > limit, qb_connected=qb_connected, qb_error=qb_error)
 
 
 @router.post("", response_model=DownloadTaskItem, status_code=201, summary="推送一键下载任务")
@@ -165,6 +169,7 @@ async def create_download(request: Request, body: CreateDownloadRequest) -> Down
             parsed = parse_title(body.raw_title)
             if parsed.season_explicit and parsed.season != sub["season"]:
                 raise HTTPException(422, "该资源不属于订阅季度")
+            body.bangumi_id = sub["bangumi_id"]
             body.season = sub["season"]
             number = episode_key(body.episode, sub["episode_offset"])
             if number:
@@ -197,7 +202,7 @@ async def create_download(request: Request, body: CreateDownloadRequest) -> Down
             SELECT id, subscription_id, bangumi_id, raw_title, episode, magnet_or_torrent,
                    info_hash, downloader, external_gid, status, progress, size_bytes,
                    file_path, error_message, created_at,
-                   show_title, season, organize_status, organize_error, organized_path, organize_note
+                   show_title, season, organize_status, organize_error, organized_path, organize_note, organize_plan
             FROM download_tasks WHERE id = ?
             """,
             (task_id,),
@@ -232,13 +237,13 @@ async def create_download(request: Request, body: CreateDownloadRequest) -> Down
         organize_status=str(row["organize_status"]),
         organize_error=row["organize_error"],
         organized_path=row["organized_path"],
-                organize_note=row["organize_note"],
+        organize_note=row["organize_note"],
     )
 
 
 async def _get_task_or_404(db, task_id: int):
     async with db.execute(
-        "SELECT id, info_hash, external_gid, organize_status, created_at FROM download_tasks WHERE id = ?", (task_id,)
+        "SELECT id, info_hash, external_gid, organize_status, qb_added_on FROM download_tasks WHERE id = ?", (task_id,)
     ) as cursor:
         row = await cursor.fetchone()
     if row is None:
@@ -251,6 +256,8 @@ async def pause_download(request: Request, task_id: int = Path(..., ge=1)) -> di
     db = await connect(request.app.state.settings.db_path)
     try:
         row = await _get_task_or_404(db, task_id)
+        if row["organize_status"] == "done":
+            raise HTTPException(409, "已整理的历史任务无法控制下载器")
         target_hash = row["external_gid"] or row["info_hash"]
         if target_hash:
             app_settings = await read_app_settings(db)
@@ -273,6 +280,8 @@ async def resume_download(request: Request, task_id: int = Path(..., ge=1)) -> d
     db = await connect(request.app.state.settings.db_path)
     try:
         row = await _get_task_or_404(db, task_id)
+        if row["organize_status"] == "done":
+            raise HTTPException(409, "已整理的历史任务无法控制下载器")
         target_hash = row["external_gid"] or row["info_hash"]
         if target_hash:
             app_settings = await read_app_settings(db)
@@ -322,10 +331,9 @@ async def _delete_locked(request: Request, task_id: int, delete_files: bool, for
             try:
                 if delete_files:
                     live = next((t for t in await qb.list_torrents() if t.gid == target_hash), None)
-                    created = datetime.fromisoformat(row["created_at"]).replace(tzinfo=timezone.utc)
                     if (not live or live.category != "aniplay" or not live.added_on
-                            or abs(live.added_on - created.timestamp()) > 60):
-                        raise HTTPException(status_code=409, detail="无法确认下载归属，请在 qBittorrent 核对文件")
+                            or live.added_on != row["qb_added_on"]):
+                        raise HTTPException(status_code=409, detail="无法确认下载归属，请等待进度同步，或在 qBittorrent 核对文件")
                 await qb.delete(str(target_hash), delete_files=delete_files)
             except DownloaderError as exc:
                 if not force:
@@ -373,6 +381,8 @@ async def _get_playable_video(request: Request, task_id: int, episode: int | Non
         if match is None:
             raise HTTPException(404, "此任务没有对应剧集")
         row = {"organized_path": match["path"], "episode": match["episode"]}
+    elif episode is not None and episode_key(row["episode"]) != str(episode):
+        raise HTTPException(404, "此任务没有对应剧集")
     video_path = resolve_task_video(row, app_settings)
     if video_path is None:
         raise HTTPException(status_code=404, detail="找不到可播放的视频文件，可能还没下完或已被移走")

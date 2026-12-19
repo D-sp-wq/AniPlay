@@ -1,3 +1,4 @@
+import { preferenceStore } from '../utils/storage.js'
 // 服务器档案管理：支持在本机一体、Docker/NAS、局域网电脑、旧安卓手机等多个后端间自由切换
 import { isDesktopApp, setServerUrl } from '../api/client'
 
@@ -27,17 +28,17 @@ function createDefaultLocalProfile() {
 
 export function getProfiles() {
   const fallback = [createDefaultLocalProfile()]
-  if (typeof localStorage === 'undefined') return fallback
+  if (typeof preferenceStore === 'undefined') return fallback
 
   try {
-    const raw = localStorage.getItem(PROFILES_KEY)
+    const raw = preferenceStore.getItem(PROFILES_KEY)
     if (!raw) {
-      localStorage.setItem(PROFILES_KEY, JSON.stringify(fallback))
+      preferenceStore.setItem(PROFILES_KEY, JSON.stringify(fallback))
       return fallback
     }
     const parsed = JSON.parse(raw)
     if (!Array.isArray(parsed) || parsed.length === 0) {
-      localStorage.setItem(PROFILES_KEY, JSON.stringify(fallback))
+      preferenceStore.setItem(PROFILES_KEY, JSON.stringify(fallback))
       return fallback
     }
     const normalized = parsed
@@ -70,16 +71,16 @@ export function saveProfiles(list) {
   if (!normalized.some((item) => item.id === 'local')) {
     normalized.unshift(createDefaultLocalProfile())
   }
-  if (typeof localStorage !== 'undefined') {
-    localStorage.setItem(PROFILES_KEY, JSON.stringify(normalized))
+  if (typeof preferenceStore !== 'undefined') {
+    preferenceStore.setItem(PROFILES_KEY, JSON.stringify(normalized))
   }
   return normalized
 }
 
 export function getActiveProfileId() {
   const profiles = getProfiles()
-  if (typeof localStorage === 'undefined') return 'local'
-  const stored = localStorage.getItem(ACTIVE_PROFILE_KEY)
+  if (typeof preferenceStore === 'undefined') return 'local'
+  const stored = preferenceStore.getItem(ACTIVE_PROFILE_KEY)
   if (stored && profiles.some((p) => p.id === stored)) {
     return stored
   }
@@ -91,8 +92,8 @@ export function setActiveProfile(id) {
   const target = profiles.find((p) => p.id === id)
   if (!target) return null
 
-  if (typeof localStorage !== 'undefined') {
-    localStorage.setItem(ACTIVE_PROFILE_KEY, target.id)
+  if (typeof preferenceStore !== 'undefined') {
+    preferenceStore.setItem(ACTIVE_PROFILE_KEY, target.id)
   }
   setServerUrl(target.url)
   if (typeof window !== 'undefined') {
@@ -130,13 +131,13 @@ export function deleteProfile(id) {
 export function isOnboarded() {
   // 桌面端已经配好了服务器地址（config.json），不需要再走新手引导
   if (typeof window !== 'undefined' && window.aniplayDesktop?.configured) return true
-  if (typeof localStorage === 'undefined') return false
-  const val = localStorage.getItem(ONBOARDED_KEY)
+  if (typeof preferenceStore === 'undefined') return false
+  const val = preferenceStore.getItem(ONBOARDED_KEY)
   return val === '1' || val === 'true'
 }
 
 export function markOnboarded() {
-  if (typeof localStorage !== 'undefined') {
-    localStorage.setItem(ONBOARDED_KEY, '1')
+  if (typeof preferenceStore !== 'undefined') {
+    preferenceStore.setItem(ONBOARDED_KEY, '1')
   }
 }

@@ -245,7 +245,13 @@ function stateOf(ep) {
   return grouped.value.byEpisode.has(ep) ? 'ready' : 'none'
 }
 
-const episodeCount = computed(() => Math.min(Math.max(props.totalEpisodes || 0, grouped.value.latest), 200))
+const episodeCount = computed(() =>
+  Math.max(Math.min(props.totalEpisodes || 0, 10000), grouped.value.latest, ...taskByEpisode.value.keys()),
+)
+const pageSize = 100
+const page = ref(1)
+const pageCount = computed(() => Math.max(1, Math.ceil(episodeCount.value / pageSize)))
+watch(pageCount, count => { page.value = Math.min(page.value, count) })
 
 const tiles = computed(() =>
   Array.from({ length: episodeCount.value }, (_, i) => {
@@ -262,6 +268,7 @@ const tiles = computed(() =>
   }),
 )
 
+const visibleTiles = computed(() => tiles.value.slice((page.value - 1) * pageSize, page.value * pageSize))
 const doneCount = computed(() => tiles.value.filter((t) => t.state === 'done').length)
 const queuedCount = computed(() => tiles.value.filter((t) => t.state === 'queued').length)
 const readyEpisodes = computed(() => tiles.value.filter((t) => t.state === 'ready').map((t) => t.ep))
@@ -276,7 +283,10 @@ const userPicked = ref(false) // 用户自己点过某一集后，就不再自�
 watch(
   () => grouped.value.latest,
   (latest) => {
-    if (!userPicked.value) selectedEp.value = latest || null
+    if (!userPicked.value) {
+      selectedEp.value = latest || null
+      page.value = Math.max(1, Math.ceil(latest / pageSize))
+    }
   },
   { immediate: true },
 )
@@ -407,7 +417,7 @@ function chipClass(on) {
         class="h-11 rounded-xl bg-indigo-600 px-4 text-sm font-semibold text-white transition hover:bg-indigo-500 disabled:bg-slate-300 disabled:text-slate-600 dark:disabled:bg-slate-700 dark:disabled:text-slate-300"
         @click="fillAll"
       >
-        {{ filling ? '正在加入…' : readyEpisodes.length ? `补齐 ${readyEpisodes.length} 集（按偏好）` : '没有可补的集' }}
+        {{ filling ? '正在加入…' : readyEpisodes.length ? `补齐 ${readyEpisodes.length} 集（全部页面）` : '没有可补的集' }}
       </button>
     </div>
 
@@ -729,9 +739,14 @@ function chipClass(on) {
 
     <!-- 标准剧集模式 -->
     <template v-else>
+      <nav v-if="pageCount > 1" class="flex items-center justify-center gap-4 text-sm">
+        <button type="button" class="disabled:opacity-40" :disabled="page === 1" @click="page--">上一页</button>
+        <span>第 {{ (page - 1) * pageSize + 1 }}–{{ Math.min(page * pageSize, episodeCount) }} 集</span>
+        <button type="button" class="disabled:opacity-40" :disabled="page === pageCount" @click="page++">下一页</button>
+      </nav>
       <div class="grid grid-cols-[repeat(auto-fill,minmax(4.5rem,1fr))] gap-2.5">
         <button
-          v-for="t in tiles"
+          v-for="t in visibleTiles"
           :key="t.ep"
           type="button"
           class="flex h-[4.5rem] flex-col items-center justify-center gap-0.5 rounded-xl border transition"

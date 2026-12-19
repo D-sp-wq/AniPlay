@@ -4,7 +4,8 @@ const fs = require('node:fs')
 const http = require('node:http')
 const https = require('node:https')
 const path = require('node:path')
-const { app, BrowserWindow, ipcMain, shell, dialog } = require('electron')
+const { createHash } = require('node:crypto')
+const { app, BrowserWindow, ipcMain, shell, dialog, safeStorage } = require('electron')
 
 const LOCAL_BACKEND_URL = 'http://127.0.0.1:8000/api/health'
 const ALLOWED_EXTERNAL_PROTOCOLS = /^(?:https?|iina|infuse|potplayer|vlc|mpv):\/\//i
@@ -27,13 +28,80 @@ function readDesktopConfig() {
   }
 }
 
+// 代理每次启动的端口可能不同。按实际后端隔离偏好，令牌只以系统加密后的形式落盘。
+let serverUrl = ''
+let preferences = {}
+const preferenceKeys = new Set([
+  'aniplay:theme', 'aniplay:externalPlayer', 'aniplay:onboarded',
+  'aniplay:profiles', 'aniplay:activeProfileId', 'aniplay:serverUrl', 'aniplay_recent_searches',
+])
+
+function preferencePath() {
+  const id = createHash('sha256').update(serverUrl || 'local').digest('hex')
+  return path.join(app.getPath('userData'), `preferences-${id}.json`)
+}
+
+function canSaveToken() {
+  return safeStorage.isEncryptionAvailable() &&
+    (process.platform !== 'linux' || safeStorage.getSelectedStorageBackend() !== 'basic_text')
+}
+
+function loadPreferences() {
+  const values = {}
+  try {
+    const saved = JSON.parse(fs.readFileSync(preferencePath(), 'utf8'))
+    for (const [key, value] of Object.entries(saved)) {
+      if (typeof value !== 'string') continue
+      if (preferenceKeys.has(key)) values[key] = value
+      if (key.startsWith('aniplay:token:') && canSaveToken()) {
+        try { values[key] = safeStorage.decryptString(Buffer.from(value, 'base64')) }
+        catch { /* 系统密钥变更后重新登录 */ }
+      }
+    }
+  } catch { /* 首次运行或偏好文件不可读 */ }
+  return values
+}
+
+function trustedRenderer(event) {
+  const origin = process.env.ANIPLAY_DESKTOP_DEV === '1' ? 'http://127.0.0.1:5173' : localShellUrl
+  return Boolean(origin && event.sender === mainWindow?.webContents &&
+    event.senderFrame === event.sender.mainFrame && event.senderFrame.url.startsWith(origin + '/'))
+}
+
+ipcMain.on('aniplay:preference', (event, key, value) => {
+  event.returnValue = false
+  if (!trustedRenderer(event) || typeof key !== 'string' ||
+      !(preferenceKeys.has(key) || key.startsWith('aniplay:token:')) ||
+      !(value === null || typeof value === 'string')) return
+  if (value === null) delete preferences[key]
+  else preferences[key] = value
+  const saved = { ...preferences }
+  try {
+    for (const [name, token] of Object.entries(saved)) {
+      if (!name.startsWith('aniplay:token:')) continue
+      if (canSaveToken()) {
+        saved[name] = safeStorage.encryptString(token).toString('base64')
+      } else delete saved[name] // 无系统密钥时仅在本次会话保留登录
+    }
+    const file = preferencePath()
+    fs.writeFileSync(file + '.tmp', JSON.stringify(saved), { mode: 0o600 })
+    fs.renameSync(file + '.tmp', file)
+  } catch (error) {
+    console.warn('保存桌面偏好失败', error.code)
+  }
+})
+
 ipcMain.on('aniplay:get-config', (event) => {
-  const { serverUrl } = readDesktopConfig()
+  if (!trustedRenderer(event)) {
+    event.returnValue = {}
+    return
+  }
   event.returnValue = {
     defaultServerUrl: serverUrl || 'http://127.0.0.1:8000',
     remoteServerUrl: serverUrl,
     configured: Boolean(serverUrl),
     proxyMode: true,
+    preferences,
   }
 })
 
@@ -102,7 +170,7 @@ function findPythonExecutable(backendDir) {
 
 async function ensureLocalBackend() {
   if (process.env.ANIPLAY_NO_AUTO_BACKEND === '1') return
-  if (readDesktopConfig().serverUrl) return // 已配置远程服务（手机），不需要本机后端
+  if (serverUrl) return // 已配置远程服务（手机），不需要本机后端
   const state = await checkLocalBackend()
   if (state === 'ready') return
   if (state === 'occupied') throw new Error('本机 8000 端口已占用或服务没有正确响应，请检查后重试。')
@@ -333,7 +401,7 @@ async function createWindow() {
     return { action: 'deny' }
   })
 
-  const remote = readDesktopConfig().serverUrl
+  const remote = serverUrl
   if (process.env.ANIPLAY_DESKTOP_DEV === '1') {
     mainWindow.loadURL('http://127.0.0.1:5173')
   } else {
@@ -349,6 +417,8 @@ async function createWindow() {
 
 app.whenReady().then(async () => {
   try {
+    serverUrl = readDesktopConfig().serverUrl
+    preferences = loadPreferences()
     await ensureLocalBackend()
   } catch (error) {
     dialog.showErrorBox('AniPlay 启动失败', error.message)

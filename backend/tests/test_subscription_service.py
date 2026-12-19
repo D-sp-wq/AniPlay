@@ -490,3 +490,24 @@ def test_late_old_results_do_not_backfill(env):
     check(env, sid)
     env.sources.results["某番"] = [make_item("ANi", n, str(n)) for n in range(1, 10)]
     assert check(env, sid)["downloaded"] == ["第 09 集"]
+
+
+def test_pause_between_pushes_then_resume(env):
+    sid = subscribe(env)
+    env.sources.results["某番"] = [make_item("ANi", 1, "1")]
+    check(env, sid)
+    env.sources.results["某番"] = [make_item("ANi", n, str(n)) for n in (2, 3)]
+
+    def pause():
+        with sqlite3.connect(env.db) as db:
+            db.execute("UPDATE subscriptions SET enabled=0,revision=revision+1 WHERE id=?", (sid,))
+
+    env.qb.on_add = pause
+    check(env, sid)
+    assert env.qb.added == [magnet("1"), magnet("2")]
+    check(env, sid)
+    assert len(env.qb.added) == 2
+    env.qb.on_add = None
+    assert env.client.patch(f"/api/subscriptions/{sid}", json={"enabled":True}).status_code == 200
+    check(env, sid)
+    assert env.qb.added == [magnet("1"), magnet("2"), magnet("3")]

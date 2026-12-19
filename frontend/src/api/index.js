@@ -62,8 +62,8 @@ export function searchResources(q, { source = 'all', limit = 40, refresh = false
 }
 
 // 下载管理
-export function getDownloads() {
-  return apiGet('/api/downloads')
+export function getDownloads(params = {}) {
+  return apiGet('/api/downloads', params)
 }
 
 export function createDownload(payload) {

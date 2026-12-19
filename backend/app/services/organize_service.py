@@ -76,7 +76,7 @@ async def _organize_task_locked(app: Any, task_id: int) -> OrganizeOutcome:
         async with db.execute(
             """
             SELECT t.id, t.raw_title, t.episode, t.info_hash, t.external_gid, t.status,
-                   t.file_path, t.show_title, t.season, t.organize_status, t.organize_plan,
+                   t.file_path, t.show_title, t.season, t.organize_status, t.organize_plan, t.qb_added_on,
                    s.title AS sub_title, s.season AS sub_season
             FROM download_tasks t
             LEFT JOIN subscriptions s ON s.id = t.subscription_id
@@ -112,9 +112,11 @@ async def _organize_task_locked(app: Any, task_id: int) -> OrganizeOutcome:
             qb_error = str(exc)
 
         if live is not None:
+            if row["qb_added_on"] and row["qb_added_on"] != live.added_on:
+                return await _fail(db, task_id, "下载器中的任务已被重新添加，请手动核对")
             if not is_download_finished(live):
                 return OrganizeOutcome("not_ready", "下载还没有完成，完成后会自动整理")
-            source_text = _source_of(live) or (row["file_path"] or "")
+            source_text = _source_of(live)
         elif journal is not None:
             if qb_error is not None:
                 # 清单说种子已经停止做种了，但连不上 qB 没法确认，宁可等一等也不搬文件
@@ -162,6 +164,8 @@ async def _organize_task_locked(app: Any, task_id: int) -> OrganizeOutcome:
         try:
             # 2. 先生成计划：不合格就在这里停下，种子和文件都原封不动
             if journal is not None:
+                if not journal.moves or any(not move.digest for move in journal.moves):
+                    return await _fail(db, task_id, "旧整理清单缺少校验值，请手动核对文件")
                 plan = journal
             else:
                 only_files: list[Path] | None = None

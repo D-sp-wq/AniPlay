@@ -1,6 +1,7 @@
 <!-- 下载管理页：实时查看 qBittorrent 下载进度与速度，支持暂停、继续、删种保留文件 -->
 <script setup>
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { useRoute } from 'vue-router'
 
 import {
   deleteDownload,
@@ -12,6 +13,13 @@ import {
 } from '../api'
 import { openInPlayer } from '../utils/player'
 
+const route = useRoute()
+const attention = computed(() => route.query.attention === '1')
+const page = ref(1)
+const pageSize = 100
+const hasMore = ref(false)
+let requestId = 0
+let fetching = false
 const loading = ref(true)
 const error = ref('')
 const items = ref([])
@@ -24,17 +32,31 @@ const organizeMessage = ref('')
 let timerId = null
 
 async function fetchList({ silent = false } = {}) {
+  if (silent && fetching) return
+  fetching = true
+  const id = ++requestId
   if (!silent) loading.value = true
   error.value = ''
   try {
-    const res = await getDownloads()
+    const res = await getDownloads({
+      attention: attention.value, offset: (page.value - 1) * pageSize, limit: pageSize,
+    })
+    if (id !== requestId) return
+    if (!res.items.length && page.value > 1) {
+      page.value--
+      return
+    }
+    hasMore.value = res.has_more
     items.value = res.items
     qbConnected.value = res.qb_connected
     qbError.value = res.qb_error || ''
   } catch (e) {
-    error.value = e.message
+    if (id === requestId) error.value = e.message
   } finally {
-    loading.value = false
+    if (id === requestId) {
+      fetching = false
+      loading.value = false
+    }
   }
 }
 
@@ -153,6 +175,12 @@ function stopPolling() {
 }
 
 watch(autoRefresh, startPolling)
+watch(attention, () => { page.value = 1 })
+watch([page, attention], () => {
+  items.value = []
+  hasMore.value = false
+  fetchList()
+})
 
 onMounted(() => {
   fetchList()
@@ -195,10 +223,18 @@ onBeforeUnmount(stopPolling)
       </div>
     </div>
 
+    <nav class="flex flex-wrap items-center gap-4 text-sm">
+      <RouterLink :class="{ 'font-bold text-indigo-500': !attention }" to="/downloads">全部任务</RouterLink>
+      <RouterLink :class="{ 'font-bold text-indigo-500': attention }" to="/downloads?attention=1">待处理</RouterLink>
+      <button class="ml-auto disabled:opacity-40" :disabled="loading || page === 1" @click="page--">上一页</button>
+      <span>第 {{ page }} 页</span>
+      <button class="disabled:opacity-40" :disabled="loading || !hasMore" @click="page++">下一页</button>
+    </nav>
+
     <!-- 统计卡片 -->
     <div class="grid grid-cols-3 gap-3">
       <div class="rounded-xl border border-slate-200 bg-white p-3.5 dark:border-slate-800 dark:bg-slate-900">
-        <div class="text-xs text-slate-500 dark:text-slate-400">总任务</div>
+        <div class="text-xs text-slate-500 dark:text-slate-400">本页任务</div>
         <div class="mt-1 text-xl font-bold">{{ stats.total }}</div>
       </div>
       <div class="rounded-xl border border-slate-200 bg-white p-3.5 dark:border-slate-800 dark:bg-slate-900">

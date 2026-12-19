@@ -41,7 +41,7 @@ function picker(resources, overrides = {}) {
     ...episodes, onMounted() {}, onBeforeUnmount() {},
     defineProps: () => ({ resources, season:1, offset:0, totalEpisodes:12, ...overrides }),
     getAnimeProgress: async () => ({episodes:[]}), createDownload: async data => actions.push(data),
-  }, 'fillAll,readyEpisodes,selectedEp,tiles,grouped')
+  }, 'fillAll,readyEpisodes,selectedEp,tiles,grouped,visibleTiles,page,selectEpisode,selected')
   return { ...state, actions }
 }
 
@@ -86,4 +86,61 @@ test('29 split releases have stable numbers in any order', () => {
     assert.deepEqual(parts.map(p=>p.label), titles)
     assert.deepEqual(parts.map(p=>p.order), titles.map((_,i)=>i+1))
   }
+})
+
+test('31 selecting and filling episodes across 200', async () => {
+  const numbers = [199, 200, 201, 202, 203]
+  const view = picker(numbers.map(n => item(1,n)), { totalEpisodes:203 })
+  assert.equal(view.selectedEp.value,203)
+  assert.deepEqual(view.visibleTiles.value.map(t=>t.ep),[201,202,203])
+  for (const ep of numbers) {
+    view.page.value = Math.ceil(ep/100)
+    assert.ok(view.visibleTiles.value.some(t=>t.ep===ep))
+    view.selectEpisode(ep)
+    assert.equal(view.selected.value.best.title,'S1E'+ep)
+  }
+  view.page.value = 1
+  assert.equal(view.selectedEp.value,203)
+  assert.deepEqual(view.readyEpisodes.value,numbers)
+  await view.fillAll()
+  assert.deepEqual(view.actions.map(a=>a.raw_title), numbers.map(n=>'S1E'+n))
+})
+
+test('17 a late detail response cannot replace the current subject', async () => {
+  let resolve
+  const slow = new Promise(r => { resolve = r })
+  const page = setup('views/AnimeDetailView.vue', 'const detail =', 'watch(', {
+    window: {history:{}}, getAnimeDetail: id => id === 1 ? slow : {id,title:'B'},
+    getSubscriptions: async () => [{id:20,bangumi_id:2}],
+    searchResources: async () => ({items:[]}),
+  }, 'loadDetail,detail,subscription')
+  const first = page.loadDetail(1)
+  await page.loadDetail(2)
+  resolve({id:1,title:'A'})
+  await first
+  assert.equal(page.detail.value.id,2)
+  assert.equal(page.subscription.value.id,20)
+})
+
+test('23 pending filter and page survive a slow earlier response', async () => {
+  let resolve
+  const pending = new Promise(r => { resolve = r })
+  const calls = []
+  const screen = setup('views/DownloadsView.vue', 'const route =', 'function formatBytes', {
+    useRoute: () => ({query:{attention:'1'}}),
+    getDownloads: params => {
+      calls.push(params)
+      return calls.length === 1 ? pending : {items:[{id:2}],has_more:false}
+    },
+  }, 'page,fetchList,items')
+  const first = screen.fetchList()
+  await screen.fetchList({silent:true})
+  screen.page.value = 2
+  await screen.fetchList()
+  resolve({items:[{id:1}],has_more:true})
+  await first
+  assert.deepEqual(calls, [
+    {attention:true,offset:0,limit:100}, {attention:true,offset:100,limit:100},
+  ])
+  assert.equal(screen.items.value[0].id,2)
 })

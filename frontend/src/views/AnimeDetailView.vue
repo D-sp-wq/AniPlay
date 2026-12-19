@@ -585,7 +585,9 @@ watch(
           部分资源站没连上，结果可能不全：{{ resourceWarnings.join('；') }}
         </div>
 
+        <p v-if="!subscriptionReady" class="text-sm text-slate-500">{{ subMessage || '正在核对订阅与季度…' }}</p>
         <EpisodePicker
+          v-else
           :key="detail.id"
           :bangumi-id="detail.id"
           :show-title="detail.title"

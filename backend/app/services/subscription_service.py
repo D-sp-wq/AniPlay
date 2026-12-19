@@ -23,10 +23,10 @@ from app.services.events import record_event
 from app.services.download_service import (
     DuplicateDownload,
     InvalidDownloadTarget,
+    SubscriptionChanged,
     push_download,
 )
 from app.services.downloaders import DownloaderError, TorrentRejected
-from app.services.download_service import SubscriptionChanged
 from app.services.settings_store import read_app_settings
 from app.services.sources import search_resources
 from app.services.sources.base import ResourceItem
@@ -127,11 +127,11 @@ async def poll_subscription(app: Any, sub_id: int) -> PollOutcome:
         return await _poll_locked(app, sub_id)
 
 
-async def _fail(app: Any, sub_id: int, message: str) -> PollOutcome:
+async def _fail(app: Any, sub_id: int, revision: int, message: str) -> PollOutcome:
     outcome = PollOutcome("error", message)
     db = await connect(app.state.settings.db_path)
     try:
-        await _record_result(db, sub_id, outcome, baseline_done=False)
+        await _record_result(db, sub_id, outcome, baseline_done=False, revision=revision)
         async with db.execute("SELECT title, bangumi_id FROM subscriptions WHERE id = ?", (sub_id,)) as cur:
             sub = await cur.fetchone()
         if sub is not None:
@@ -178,13 +178,13 @@ async def _poll_locked(app: Any, sub_id: int) -> PollOutcome:
             timeout=SEARCH_TIMEOUT_SECONDS,
         )
     except asyncio.TimeoutError:
-        return await _fail(app, sub_id, "检索超时，下次再试")
+        return await _fail(app, sub_id, sub["revision"], "检索超时，下次再试")
     except Exception as exc:  # 单个订阅出任何错都不能影响服务
         logger.warning("订阅 %s 检索失败：%s", title, exc)
-        return await _fail(app, sub_id, f"检索失败：{exc.__class__.__name__}")
+        return await _fail(app, sub_id, sub["revision"], f"检索失败：{exc.__class__.__name__}")
 
     if not response.items and response.warnings:
-        return await _fail(app, sub_id, "资源站暂时连不上：" + "；".join(response.warnings))
+        return await _fail(app, sub_id, sub["revision"], "资源站暂时连不上：" + "；".join(response.warnings))
 
     candidates = filter_items(response.items, rules)
 
@@ -209,9 +209,12 @@ async def _poll_locked(app: Any, sub_id: int) -> PollOutcome:
             if not target:
                 continue
             # 检查期间订阅可能被取消了：每次推送前确认一下，避免下载一个没人要的东西
-            async with db.execute("SELECT 1 FROM subscriptions WHERE id = ?", (sub_id,)) as cur:
-                if await cur.fetchone() is None:
-                    raise SubscriptionNotFound(sub_id)
+            async with db.execute("SELECT enabled, revision FROM subscriptions WHERE id = ?", (sub_id,)) as cur:
+                current = await cur.fetchone()
+            if current is None:
+                raise SubscriptionNotFound(sub_id)
+            if not current["enabled"] or current["revision"] != sub["revision"]:
+                return changed
             try:
                 await push_download(
                     db,
