@@ -214,7 +214,18 @@ async def test_library_metadata_cache_v2_and_v1_fallback(tmp_path, monkeypatch):
         await write_cache(
             db,
             "bangumi:subject:v2:801",
-            json.dumps({"title": "新版", "cover": "https://v2.example/801.jpg", "total_episodes": 24, "eps": 12}),
+            json.dumps({"title": "新版", "cover": "https://v2.example/801.jpg", "total_episodes": 3, "eps": 1}),
+            ttl=timedelta(hours=6),
+        )
+        # 803: eps 为 0 时回退使用 total_episodes
+        await db.execute(
+            "INSERT INTO subscriptions (bangumi_id, title) VALUES (?, ?)",
+            (803, "番剧 803"),
+        )
+        await write_cache(
+            db,
+            "bangumi:subject:v2:803",
+            json.dumps({"title": "番剧 803", "total_episodes": 24, "eps": 0}),
             ttl=timedelta(hours=6),
         )
 
@@ -242,10 +253,11 @@ async def test_library_metadata_cache_v2_and_v1_fallback(tmp_path, monkeypatch):
     assert resp.status_code == 200
     by_id = {item["bangumi_id"]: item for item in resp.json()["items"]}
     assert by_id[801]["cover"] == "https://v2.example/801.jpg"
-    assert by_id[801]["total_episodes"] == 24
+    assert by_id[801]["total_episodes"] == 1
     assert by_id[802]["title"] == "缓存番名 802"
     assert by_id[802]["cover"] == "https://v1.example/802-large.jpg"
     assert by_id[802]["total_episodes"] == 13
+    assert by_id[803]["total_episodes"] == 24
 
 
 @pytest.mark.asyncio

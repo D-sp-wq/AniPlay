@@ -75,6 +75,32 @@ def sanitize_name(name: str, fallback: str = "未命名") -> str:
     return cleaned or fallback
 
 
+_MOVIE_HINT_RE = re.compile(r"(?:剧场版|劇場版|\bmovie\b|\bova\b|\boad\b|特别篇|特別篇|映画)", re.IGNORECASE)
+_EXTRA_VIDEO_RE = re.compile(
+    r"(?:\bNCOP\d*\b|\bNCED\d*\b|\bOP\d*\b|\bED\d*\b|\bPV\d*\b|\bCM\d*\b|\bMenu\b|予告|预告|特典)",
+    re.IGNORECASE,
+)
+_PART_NUM_RE = re.compile(r"\bPart[\s._-]*([1-9])\b", re.IGNORECASE)
+
+
+def _part_episode_number(text: str | None, *, has_middle: bool = False) -> int | None:
+    """识别上下集 / 前后篇 / Part 1-3 等分篇标签，映射成连续集数。"""
+    if not text:
+        return None
+    part_match = _PART_NUM_RE.search(text)
+    if part_match:
+        return int(part_match.group(1))
+    if re.search(r"前[篇編编]|上[集卷]|第[一1][部章]", text):
+        return 1
+    if re.search(r"中[篇編编]|中[集卷]|第[二2][部章]", text):
+        return 2
+    if re.search(r"第[三3][部章]", text):
+        return 3
+    if re.search(r"[后後][篇編编]|下[集卷]", text):
+        return 3 if has_middle else 2
+    return None
+
+
 def episode_number(raw: str | None) -> int | None:
     """从 "05" / "05v2" / "5" 这类写法得到整数集数；小数集（如 12.5）和无法识别的返回 None。"""
     if not raw:
@@ -179,14 +205,28 @@ def build_plan(
     plan = Plan()
     video_targets: dict[Path, Path] = {}  # 源视频 -> 目标视频，用来给字幕配对
     used_destinations: dict[Path, Path] = {}
+    has_middle = any(re.search(r"中[篇編编]|中[集卷]", v.stem) for v in videos)
+    is_movie_show = bool(_MOVIE_HINT_RE.search(show_title))
 
     for video in videos:
         episode = None
         if len(videos) == 1:
             episode = episode_number(task_episode)
+            if episode is None:
+                episode = _part_episode_number(task_episode, has_middle=has_middle)
         if episode is None:
             # 去掉扩展名再解析：“Show - 05.mkv” 这种名字里集数后面紧跟着扩展名，不去掉识别不出来
             episode = episode_number(parse_title(video.stem).episode)
+        if episode is None:
+            episode = _part_episode_number(video.stem, has_middle=has_middle)
+        if (
+            episode is None
+            and len(videos) == 1
+            and not _EXTRA_VIDEO_RE.search(video.stem)
+            and (_MOVIE_HINT_RE.search(video.stem) or is_movie_show)
+        ):
+            # 剧场版 / 单部 OVA 没有集数，按 S01E01 整理进媒体库
+            episode = 1
         if episode is None:
             plan.skipped.append(f"{video.name}：无法识别集数，已跳过")
             continue

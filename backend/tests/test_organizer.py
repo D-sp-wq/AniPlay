@@ -150,12 +150,50 @@ def test_no_video_files_is_an_error(tmp_path):
         build_plan(folder, media, "Show", 1)
 
 
-def test_unknown_episode_in_single_file_is_an_error(tmp_path):
+def test_single_movie_without_episode_organizes_as_episode_one(tmp_path):
     media = tmp_path / "Anime"
-    src = touch(tmp_path / "dl" / "[G] Some Movie [1080p].mkv")
+    src1 = touch(tmp_path / "dl1" / "[Prejudice-Studio] 剧场版「BanG Dream! Ave Mujica prima aurora」[Movie][Bilibili 1080P].mp4")
+    plan1 = build_plan(src1, media, "BanG Dream! Ave Mujica prima aurora", 1)
+    assert len(plan1.moves) == 1
+    assert plan1.moves[0].dst.name == "BanG Dream! Ave Mujica prima aurora - S01E01.mp4"
+
+    src2 = touch(tmp_path / "dl2" / "[G] Some Movie [1080p].mkv")
+    plan2 = build_plan(src2, media, "Some Movie", 1)
+    assert len(plan2.moves) == 1
+    assert plan2.moves[0].dst.name == "Some Movie - S01E01.mkv"
+
+
+def test_multi_part_episodes_organize_in_order(tmp_path):
+    media = tmp_path / "Anime"
+    folder = tmp_path / "dl"
+    touch(folder / "[G] Show 前篇 [1080p].mkv")
+    touch(folder / "[G] Show 后篇 [1080p].mkv")
+    plan = build_plan(folder, media, "Show", 1)
+    assert sorted(m.dst.name for m in plan.moves) == [
+        "Show - S01E01.mkv",
+        "Show - S01E02.mkv",
+    ]
+
+    folder2 = tmp_path / "dl2"
+    touch(folder2 / "[G] Show Part 1 [1080p].mkv")
+    touch(folder2 / "[G] Show Part 2 [1080p].mkv")
+    plan2 = build_plan(folder2, media, "Show", 1)
+    assert sorted(m.dst.name for m in plan2.moves) == [
+        "Show - S01E01.mkv",
+        "Show - S01E02.mkv",
+    ]
+
+
+def test_unknown_episode_extra_video_is_still_an_error(tmp_path):
+    media = tmp_path / "Anime"
+    src = touch(tmp_path / "dl" / "[G] Show NCOP [1080p].mkv")
 
     with pytest.raises(OrganizeError, match="无法识别集数"):
-        build_plan(src, media, "Some Movie", 1)
+        build_plan(src, media, "Show", 1)
+
+    src_plain = touch(tmp_path / "dl2" / "[G] Random Clip [1080p].mkv")
+    with pytest.raises(OrganizeError, match="无法识别集数"):
+        build_plan(src_plain, media, "Some Show", 1)
 
 
 def test_missing_source_is_an_error(tmp_path):

@@ -99,6 +99,24 @@ def _subgroup_tokens(subgroup: str) -> set[str]:
     return tokens
 
 
+def default_subgroup_rank(subgroup: str | None) -> int:
+    """未手动限定字幕组时的默认优先顺序（越小越优先，未命中返回 5）。"""
+    if not subgroup:
+        return 5
+    lowered = subgroup.strip().lower()
+    if "lolihouse" in lowered:
+        return 0
+    if "桜都" in lowered or "樱都" in lowered or "sakurato" in lowered:
+        return 1
+    if "ani" in _subgroup_tokens(subgroup):
+        return 2
+    if "喵萌奶茶屋" in lowered or "喵萌" in lowered or "nekomoe" in lowered:
+        return 3
+    if "北宇治" in lowered or "kitauji" in lowered:
+        return 4
+    return 5
+
+
 def subgroup_rank(subgroup: str | None, wanted: list[str]) -> int | None:
     """字幕组在偏好列表里排第几（0 最优先）；不在列表里返回 None。"""
     if not subgroup:
@@ -146,12 +164,16 @@ def filter_items(items: list[ResourceItem], rules: Rules) -> list[ResourceItem]:
 
 
 def _preference(item: ResourceItem, index: int, rules: Rules) -> tuple[int, int, int]:
-    group = subgroup_rank(item.parsed.subgroup, rules.subgroups) if rules.subgroups else 0
+    if rules.subgroups:
+        group = subgroup_rank(item.parsed.subgroup, rules.subgroups)
+        group_score = group if group is not None else len(rules.subgroups)
+    else:
+        group_score = default_subgroup_rank(item.parsed.subgroup)
     res = 0
     if rules.resolutions and item.parsed.resolution:
         wanted = normalize_resolution(item.parsed.resolution)
         res = rules.resolutions.index(wanted) if wanted in rules.resolutions else len(rules.resolutions)
-    return (group if group is not None else len(rules.subgroups), res, index)
+    return (group_score, res, index)
 
 
 @dataclass

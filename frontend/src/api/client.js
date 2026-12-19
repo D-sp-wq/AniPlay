@@ -14,6 +14,9 @@ export function getStoredServerUrl() {
 }
 
 export function getServerUrl() {
+  if (isDesktopApp() && window.aniplayDesktop.proxyMode) {
+    return ''
+  }
   const stored = getStoredServerUrl()
   if (stored) return stored
   if (isDesktopApp()) {

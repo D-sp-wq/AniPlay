@@ -233,3 +233,20 @@ def test_unmarked_later_season_needs_an_episode_offset_but_season_one_accepts_un
     assert reject_reason(unmarked, Rules(season=2, episode_offset=28)) is None
     # 明确写了别的季度，什么情况下都不收
     assert "季度不符" in reject_reason(item("[G] Show S01E05 [1080p]"), Rules(season=2, episode_offset=28))
+
+
+def test_default_subgroup_priority_order():
+    items = [
+        item("[Other] 某番 - 01 [1080p]", "0" * 40),
+        item("[北宇治字幕组] 某番 - 01 [1080p]", "1" * 40),
+        item("[喵萌奶茶屋] 某番 - 01 [1080p]", "2" * 40),
+        item("[ANi] 某番 - 01 [1080p]", "3" * 40),
+        item("[桜都字幕组] 某番 - 01 [1080p]", "4" * 40),
+        item("[LoliHouse] 某番 - 01 [1080p]", "5" * 40),
+    ]
+    assert pick(items, Rules()).to_download[0].info_hash == "5" * 40
+    assert pick(items[:5], Rules()).to_download[0].info_hash == "4" * 40
+    assert pick(items[:4], Rules()).to_download[0].info_hash == "3" * 40
+    assert pick(items[:3], Rules()).to_download[0].info_hash == "2" * 40
+    assert pick(items[:2], Rules()).to_download[0].info_hash == "1" * 40
+    assert pick(items[:1], Rules()).to_download[0].info_hash == "0" * 40

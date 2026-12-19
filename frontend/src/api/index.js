@@ -87,6 +87,11 @@ export function deleteDownload(taskId, { deleteFiles = false } = {}) {
   return thenRefreshStatus(apiDelete(`/api/downloads/${taskId}`, { delete_files: deleteFiles ? 'true' : 'false' }))
 }
 
+// 获取外部播放器直连地址：{ task_id, filename, stream_path }
+export function getPlayInfo(taskId) {
+  return apiGet(`/api/downloads/${taskId}/play-info`)
+}
+
 // 追番订阅
 export function getSubscriptions() {
   return apiGet('/api/subscriptions')

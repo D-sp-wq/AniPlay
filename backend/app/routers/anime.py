@@ -204,9 +204,8 @@ async def library(request: Request) -> LibraryResponse:
             or (sub["poster_url"] if sub and sub["poster_url"] else None)
             or None
         )
-        total_episodes = meta.get("total_episodes")
-        if total_episodes is None:
-            total_episodes = meta.get("eps")
+        eps = meta.get("eps")
+        total_episodes = eps if eps else meta.get("total_episodes")
 
         items.append(
             LibraryItem(

@@ -2,11 +2,15 @@
 const { spawn } = require('node:child_process')
 const fs = require('node:fs')
 const http = require('node:http')
+const https = require('node:https')
 const path = require('node:path')
 const { app, BrowserWindow, ipcMain, shell } = require('electron')
 
 const LOCAL_BACKEND_URL = 'http://127.0.0.1:8000/api/health'
+const ALLOWED_EXTERNAL_PROTOCOLS = /^(?:https?|iina|infuse|potplayer|vlc|mpv):\/\//i
 let backendProcess = null
+let localShellServer = null
+let localShellUrl = ''
 let mainWindow = null
 
 // 桌面端配置：<用户数据目录>/config.json，例如 {"serverUrl": "http://192.168.1.100:8001"}。
@@ -27,8 +31,18 @@ ipcMain.on('aniplay:get-config', (event) => {
   const { serverUrl } = readDesktopConfig()
   event.returnValue = {
     defaultServerUrl: serverUrl || 'http://127.0.0.1:8000',
+    remoteServerUrl: serverUrl,
     configured: Boolean(serverUrl),
+    proxyMode: true,
   }
+})
+
+ipcMain.handle('aniplay:open-external', async (_event, url) => {
+  if (typeof url !== 'string' || !ALLOWED_EXTERNAL_PROTOCOLS.test(url)) {
+    return false
+  }
+  await shell.openExternal(url)
+  return true
 })
 
 function checkLocalBackend() {
@@ -141,33 +155,149 @@ function resolveRendererEntry() {
   return path.join(__dirname, '..', 'frontend', 'dist', 'index.html')
 }
 
-function waitingPage(url, reason) {
-  const safeUrl = url.replace(/[<>&"]/g, '')
-  const safeReason = String(reason || '').replace(/[<>&"]/g, '')
-  const html = `<!doctype html><meta charset="utf-8"><title>AniPlay</title>
-<body style="font-family:-apple-system,sans-serif;display:flex;height:100vh;margin:0;align-items:center;justify-content:center;background:#f8fafc;color:#334155">
-<div style="text-align:center;max-width:420px"><h2>正在连接 AniPlay…</h2>
-<p>连不上 ${safeUrl}<br>请确认手机已开机、和电脑在同一个 Wi-Fi（或已打开 Tailscale）。<br>这个页面每 3 秒自动重试。</p>
-<p style="color:#94a3b8;font-size:12px">${safeReason}</p></div></body>`
-  return 'data:text/html;charset=utf-8,' + encodeURIComponent(html)
+const MIME_TYPES = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.mjs': 'text/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.webp': 'image/webp',
+  '.ico': 'image/x-icon',
+  '.woff': 'font/woff',
+  '.woff2': 'font/woff2',
 }
 
-function loadRemote(win, url) {
-  let retryTimer = null
-  win.webContents.on('did-fail-load', (_event, code, desc, failedUrl, isMainFrame) => {
-    if (!isMainFrame || code === -3) return // -3 是主动取消
-    if (failedUrl.startsWith('data:')) return
-    win.loadURL(waitingPage(url, desc))
-    clearTimeout(retryTimer)
-    retryTimer = setTimeout(() => {
-      if (!win.isDestroyed()) win.loadURL(url)
-    }, 3000)
+function proxyApiRequest(req, res, targetBaseUrl) {
+  let target
+  try {
+    target = new URL(req.url || '/', targetBaseUrl)
+  } catch {
+    res.writeHead(502, { 'Content-Type': 'application/json; charset=utf-8' })
+    res.end(JSON.stringify({ detail: `服务器地址无效：${targetBaseUrl}` }))
+    return
+  }
+
+  const headers = {}
+  for (const [key, value] of Object.entries(req.headers)) {
+    const lower = key.toLowerCase()
+    if (
+      lower === 'host' ||
+      lower === 'origin' ||
+      lower === 'referer' ||
+      lower === 'connection' ||
+      lower.startsWith('sec-fetch-')
+    ) {
+      continue
+    }
+    headers[key] = value
+  }
+  headers.host = target.host
+
+  const transport = target.protocol === 'https:' ? https : http
+  const upstream = transport.request(
+    {
+      protocol: target.protocol,
+      hostname: target.hostname,
+      port: target.port || (target.protocol === 'https:' ? 443 : 80),
+      method: req.method,
+      path: `${target.pathname}${target.search}`,
+      headers,
+      timeout: 300_000,
+    },
+    (upstreamRes) => {
+      res.writeHead(upstreamRes.statusCode || 502, upstreamRes.headers)
+      upstreamRes.pipe(res)
+    },
+  )
+
+  upstream.on('timeout', () => {
+    upstream.destroy(new Error('timeout'))
   })
-  win.on('closed', () => clearTimeout(retryTimer))
-  win.loadURL(url)
+
+  upstream.on('error', (err) => {
+    if (res.headersSent) {
+      res.end()
+      return
+    }
+    res.writeHead(502, { 'Content-Type': 'application/json; charset=utf-8' })
+    res.end(
+      JSON.stringify({
+        detail: `连不上 AniPlay 服务（${targetBaseUrl}），请确认手机已开机且在同一网络（${err.message}）`,
+      }),
+    )
+  })
+
+  req.pipe(upstream)
 }
 
-function createWindow() {
+function serveStaticFile(req, res, rendererDir) {
+  const rawPath = (req.url || '/').split('?')[0]
+  let decodedPath = '/'
+  try {
+    decodedPath = decodeURIComponent(rawPath)
+  } catch {
+    decodedPath = '/'
+  }
+  const relPath = decodedPath.replace(/^\/+/, '') || 'index.html'
+  const candidate = path.resolve(rendererDir, relPath)
+  const safePrefix = rendererDir.endsWith(path.sep) ? rendererDir : `${rendererDir}${path.sep}`
+  let filePath = candidate.startsWith(safePrefix) && fs.existsSync(candidate) && fs.statSync(candidate).isFile()
+    ? candidate
+    : path.join(rendererDir, 'index.html')
+
+  if (!fs.existsSync(filePath)) {
+    res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' })
+    res.end('Renderer bundle not found')
+    return
+  }
+
+  const ext = path.extname(filePath).toLowerCase()
+  res.writeHead(200, {
+    'Content-Type': MIME_TYPES[ext] || 'application/octet-stream',
+    'Cache-Control': ext === '.html' ? 'no-cache' : 'public, max-age=3600',
+  })
+  fs.createReadStream(filePath).pipe(res)
+}
+
+// 本地轻量服务：从磁盘毫秒级加载前端界面，并把 /api/* 直接转发到手机或本机后端（Mac/Windows 通用，无跨域问题）
+function startLocalShellServer(targetBaseUrl) {
+  if (localShellServer && localShellUrl) return Promise.resolve(localShellUrl)
+  const rendererDir = path.dirname(resolveRendererEntry())
+  return new Promise((resolve, reject) => {
+    const server = http.createServer((req, res) => {
+      const urlPath = (req.url || '/').split('?')[0]
+      if (urlPath === '/api' || urlPath.startsWith('/api/')) {
+        proxyApiRequest(req, res, targetBaseUrl)
+      } else {
+        serveStaticFile(req, res, rendererDir)
+      }
+    })
+    server.on('error', reject)
+    server.listen(0, '127.0.0.1', () => {
+      const addr = server.address()
+      localShellServer = server
+      localShellUrl = `http://127.0.0.1:${addr.port}`
+      resolve(localShellUrl)
+    })
+  })
+}
+
+function stopLocalShellServer() {
+  if (!localShellServer) return
+  try {
+    localShellServer.close()
+  } catch {
+    // 忽略关闭异常
+  }
+  localShellServer = null
+  localShellUrl = ''
+}
+
+async function createWindow() {
   mainWindow = new BrowserWindow({
     width: 1200,
     height: 820,
@@ -181,9 +311,9 @@ function createWindow() {
     },
   })
 
-  // 外部链接（如 Bangumi 条目页）交由系统默认浏览器打开
+  // 外部链接（如 Bangumi 条目页、播放器协议）交由系统处理
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
-    if (/^https?:\/\//i.test(url)) {
+    if (ALLOWED_EXTERNAL_PROTOCOLS.test(url)) {
       shell.openExternal(url)
     }
     return { action: 'deny' }
@@ -192,12 +322,10 @@ function createWindow() {
   const remote = readDesktopConfig().serverUrl
   if (process.env.ANIPLAY_DESKTOP_DEV === '1') {
     mainWindow.loadURL('http://127.0.0.1:5173')
-  } else if (remote) {
-    // 直接打开远程服务（手机）自带的网页：和浏览器访问完全一样，没有跨域限制，
-    // 手机上更新后这里自动就是最新界面。连不上时显示等待页并自动重试。
-    loadRemote(mainWindow, remote)
   } else {
-    mainWindow.loadFile(resolveRendererEntry())
+    // 统一从本地磁盘加载前端，仅将 /api/* 转发到远程手机或本机后端
+    const shellUrl = await startLocalShellServer(remote || 'http://127.0.0.1:8000')
+    mainWindow.loadURL(shellUrl)
   }
 
   mainWindow.on('closed', () => {
@@ -207,7 +335,7 @@ function createWindow() {
 
 app.whenReady().then(async () => {
   await ensureLocalBackend()
-  createWindow()
+  await createWindow()
 
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) {
@@ -216,7 +344,10 @@ app.whenReady().then(async () => {
   })
 })
 
-app.on('before-quit', stopLocalBackend)
+app.on('before-quit', () => {
+  stopLocalShellServer()
+  stopLocalBackend()
+})
 
 app.on('window-all-closed', () => {
   if (process.platform !== 'darwin') {

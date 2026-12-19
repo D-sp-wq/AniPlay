@@ -1,11 +1,14 @@
 """下载任务管理接口：推送至 qBittorrent、info_hash 去重、进度查询与任务控制。"""
 
+import mimetypes
 from datetime import datetime, timedelta, timezone
 
 from fastapi import APIRouter, HTTPException, Path, Query, Request
+from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
 from app.services.events import record_event
+from app.services.media_stream import resolve_task_video
 from app.timeutil import iso_utc
 from app.database import connect
 from app.services import download_service
@@ -308,6 +311,58 @@ async def delete_download(
     finally:
         await db.close()
     return {"status": "deleted"}
+
+
+class PlayInfoResponse(BaseModel):
+    task_id: int
+    filename: str
+    stream_path: str
+
+
+async def _get_playable_video(request: Request, task_id: int):
+    db = await connect(request.app.state.settings.db_path)
+    try:
+        app_settings = await read_app_settings(db)
+        async with db.execute(
+            """
+            SELECT id, raw_title, episode, file_path, organized_path, status
+            FROM download_tasks
+            WHERE id = ?
+            """,
+            (task_id,),
+        ) as cursor:
+            row = await cursor.fetchone()
+    finally:
+        await db.close()
+    if row is None:
+        raise HTTPException(status_code=404, detail="下载任务不存在")
+    video_path = resolve_task_video(row, app_settings)
+    if video_path is None:
+        raise HTTPException(status_code=404, detail="找不到可播放的视频文件，可能还没下完或已被移走")
+    return video_path
+
+
+@router.get("/{task_id}/play-info", response_model=PlayInfoResponse, summary="获取外部播放器直连地址")
+async def play_info(request: Request, task_id: int = Path(..., ge=1)) -> PlayInfoResponse:
+    video_path = await _get_playable_video(request, task_id)
+    token = request.app.state.auth.issue_play_token(task_id)
+    stream_path = f"/api/downloads/{task_id}/stream"
+    if token:
+        stream_path = f"{stream_path}?play_token={token}"
+    return PlayInfoResponse(task_id=task_id, filename=video_path.name, stream_path=stream_path)
+
+
+@router.get("/{task_id}/stream", summary="原画视频流（支持 HTTP Range 拖动）")
+async def stream_download(request: Request, task_id: int = Path(..., ge=1)) -> FileResponse:
+    video_path = await _get_playable_video(request, task_id)
+    guessed, _ = mimetypes.guess_type(video_path.name)
+    if not guessed and video_path.suffix.lower() == ".mkv":
+        guessed = "video/x-matroska"
+    return FileResponse(
+        path=video_path,
+        media_type=guessed or "application/octet-stream",
+        filename=video_path.name,
+    )
 
 
 class OrganizeResponse(BaseModel):

@@ -1,9 +1,10 @@
 <!-- 番剧详情页：展示番剧信息、一键追番订阅，并按集挑选下载（EpisodePicker） -->
 <script setup>
-import { ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 
 import EpisodePicker from '../components/EpisodePicker.vue'
+import { isMovieEntry } from '../utils/episodes'
 import {
   checkSubscription,
   createSubscription,
@@ -22,8 +23,34 @@ const refreshing = ref(false)
 const error = ref('')
 const refreshError = ref('')
 const imageFailed = ref(false)
+// 点击中文标题 / 简介时切换日文原文
+const showJpTitle = ref(false)
+const showJpSummary = ref(false)
 // 从卡片点进来时带的标题和封面，详情数据到之前先显示，不让用户对着空白等
 const preview = ref(null)
+
+const SUMMARY_ORIG_SPLIT_RE = /(?:\r?\n)+\s*(?:\[简介原文\]|【简介原文】|\[原文\]|【原文】|简介原文[:：]?)\s*(?:\r?\n)*/
+
+const summaryParts = computed(() => {
+  const raw = detail.value?.summary || ''
+  if (!raw) return { zh: '', jp: '' }
+  const match = SUMMARY_ORIG_SPLIT_RE.exec(raw)
+  if (!match) return { zh: raw.trim(), jp: '' }
+  const zh = raw.slice(0, match.index).trim()
+  const jp = raw.slice(match.index + match[0].length).trim()
+  return { zh: zh || raw.trim(), jp: zh ? jp : '' }
+})
+
+const hasAltTitle = computed(() => Boolean(detail.value?.name && detail.value.name !== detail.value.title))
+
+const isMovie = computed(() => {
+  if (!detail.value) return false
+  return isMovieEntry({
+    title: detail.value.title || detail.value.name || '',
+    totalEpisodes: detail.value.eps || detail.value.total_episodes || 0,
+    tags: detail.value.tags || [],
+  })
+})
 
 // 订阅状态
 const subscription = ref(null)
@@ -120,6 +147,8 @@ async function loadDetail(id, { refresh = false } = {}) {
     preview.value = fromCard && String(fromCard.id) === String(id) ? fromCard : null
     refreshError.value = ''
     imageFailed.value = false
+    showJpTitle.value = false
+    showJpSummary.value = false
     resources.value = []
     resourceError.value = ''
     resourceWarnings.value = []
@@ -263,10 +292,10 @@ watch(
       v-if="loading"
       class="rounded-2xl border border-slate-200 bg-white p-6 dark:border-slate-800 dark:bg-slate-900"
     >
-      <div class="flex flex-col gap-6 sm:flex-row">
+      <div class="flex flex-col gap-6 sm:flex-row sm:items-start">
         <!-- 从卡片点进来时，先用卡片上已经加载好的封面和标题顶上 -->
         <div
-          class="mx-auto aspect-[3/4] w-44 shrink-0 overflow-hidden rounded-xl bg-slate-200 dark:bg-slate-800 sm:mx-0 sm:w-52"
+          class="mx-auto aspect-[3/4] w-44 shrink-0 self-start overflow-hidden rounded-xl bg-slate-200 dark:bg-slate-800 sm:mx-0 sm:w-52"
           :class="{ 'animate-pulse': !preview?.cover }"
         >
           <img
@@ -282,12 +311,6 @@ watch(
             <h1 class="text-xl font-bold leading-snug text-slate-900 dark:text-slate-100 sm:text-2xl">
               {{ preview.title }}
             </h1>
-            <p
-              v-if="preview.name && preview.name !== preview.title"
-              class="text-sm text-slate-500 dark:text-slate-400"
-            >
-              {{ preview.name }}
-            </p>
           </template>
           <template v-else>
             <div class="h-7 w-2/3 animate-pulse rounded bg-slate-200 dark:bg-slate-800" />
@@ -318,9 +341,9 @@ watch(
       <section
         class="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs dark:border-slate-800 dark:bg-slate-900 sm:p-6"
       >
-        <div class="flex flex-col gap-6 sm:flex-row">
+        <div class="flex flex-col gap-6 sm:flex-row sm:items-start">
           <div
-            class="mx-auto aspect-[3/4] w-44 shrink-0 overflow-hidden rounded-xl bg-slate-100 dark:bg-slate-800 sm:mx-0 sm:w-52"
+            class="mx-auto aspect-[3/4] w-44 shrink-0 self-start overflow-hidden rounded-xl bg-slate-100 dark:bg-slate-800 sm:mx-0 sm:w-52"
           >
             <img
               v-if="(detail.cover_large || detail.cover) && !imageFailed"
@@ -341,15 +364,14 @@ watch(
           <div class="min-w-0 flex-1 space-y-4">
             <div class="flex flex-wrap items-start justify-between gap-3">
               <div>
-                <h1 class="text-xl font-bold leading-snug text-slate-900 dark:text-slate-100 sm:text-2xl">
-                  {{ detail.title }}
-                </h1>
-                <p
-                  v-if="detail.name && detail.name !== detail.title"
-                  class="mt-1 text-sm text-slate-500 dark:text-slate-400"
+                <h1
+                  class="text-xl font-bold leading-snug text-slate-900 dark:text-slate-100 sm:text-2xl"
+                  :class="hasAltTitle ? 'cursor-pointer select-none transition hover:text-indigo-600 dark:hover:text-indigo-400' : ''"
+                  :title="hasAltTitle ? '点击切换日文原名 / 中文名' : ''"
+                  @click="hasAltTitle && (showJpTitle = !showJpTitle)"
                 >
-                  {{ detail.name }}
-                </p>
+                  {{ showJpTitle && hasAltTitle ? detail.name : detail.title }}
+                </h1>
               </div>
 
               <div class="flex flex-wrap items-center gap-2">
@@ -502,12 +524,24 @@ watch(
               </RouterLink>
             </div>
 
-            <p
-              v-if="detail.summary"
-              class="whitespace-pre-line text-sm leading-relaxed text-slate-600 dark:text-slate-300"
-            >
-              {{ detail.summary }}
-            </p>
+            <div v-if="summaryParts.zh" class="space-y-1.5">
+              <p
+                class="whitespace-pre-line text-sm leading-relaxed text-slate-600 dark:text-slate-300"
+                :class="summaryParts.jp ? 'cursor-pointer transition hover:text-slate-900 dark:hover:text-slate-100' : ''"
+                :title="summaryParts.jp ? '点击切换中文简介 / 日文原文' : ''"
+                @click="summaryParts.jp && (showJpSummary = !showJpSummary)"
+              >
+                {{ showJpSummary && summaryParts.jp ? summaryParts.jp : summaryParts.zh }}
+              </p>
+              <button
+                v-if="summaryParts.jp"
+                type="button"
+                class="text-xs text-slate-400 transition hover:text-indigo-600 dark:text-slate-500 dark:hover:text-indigo-400"
+                @click="showJpSummary = !showJpSummary"
+              >
+                {{ showJpSummary ? '当前显示日文原文 · 点击切回中文' : '点击简介可切换日文原文' }}
+              </button>
+            </div>
             <p v-else class="text-sm text-slate-400 dark:text-slate-500">暂无简介</p>
           </div>
         </div>
@@ -518,7 +552,9 @@ watch(
         class="space-y-4 rounded-2xl border border-slate-200 bg-white p-5 shadow-xs dark:border-slate-800 dark:bg-slate-900 sm:p-6"
       >
         <div class="flex flex-wrap items-center justify-between gap-3">
-          <h2 class="text-base font-bold text-slate-900 dark:text-slate-100">选集下载</h2>
+          <h2 class="text-base font-bold text-slate-900 dark:text-slate-100">
+            {{ isMovie ? '资源下载' : '选集下载' }}
+          </h2>
           <RouterLink to="/downloads" class="text-xs font-medium text-indigo-600 hover:underline dark:text-indigo-400">
             下载管理 →
           </RouterLink>
@@ -536,6 +572,7 @@ watch(
           :bangumi-id="detail.id"
           :show-title="detail.title"
           :total-episodes="detail.eps || detail.total_episodes || 0"
+          :tags="detail.tags || []"
           :resources="resources"
           :loading="resourceLoading"
           :error="resourceError"

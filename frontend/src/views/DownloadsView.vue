@@ -5,10 +5,12 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import {
   deleteDownload,
   getDownloads,
+  getPlayInfo,
   organizeDownload,
   pauseDownload,
   resumeDownload,
 } from '../api'
+import { openInPlayer } from '../utils/player'
 
 const loading = ref(true)
 const error = ref('')
@@ -88,6 +90,20 @@ async function handleResume(task) {
     await fetchList({ silent: true })
   } catch (e) {
     error.value = e.message
+  } finally {
+    busyId.value = null
+  }
+}
+
+async function handlePlay(task) {
+  busyId.value = task.id
+  error.value = ''
+  try {
+    const info = await getPlayInfo(task.id)
+    const result = await openInPlayer(info.stream_path)
+    if (result.copied) organizeMessage.value = result.label
+  } catch (e) {
+    error.value = e.message || '无法拉起播放器'
   } finally {
     busyId.value = null
   }
@@ -285,6 +301,15 @@ onBeforeUnmount(stopPolling)
           </div>
 
           <div class="flex shrink-0 flex-wrap items-center gap-1.5">
+            <button
+              v-if="task.status === 'completed' || task.status === 'organized'"
+              type="button"
+              :disabled="busyId === task.id"
+              class="rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-xs font-medium text-emerald-700 hover:bg-emerald-100 disabled:opacity-50 dark:border-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300"
+              @click="handlePlay(task)"
+            >
+              ▶ 播放
+            </button>
             <button
               v-if="task.status === 'downloading'"
               type="button"

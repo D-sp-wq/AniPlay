@@ -7,5 +7,8 @@ const config = ipcRenderer.sendSync('aniplay:get-config')
 contextBridge.exposeInMainWorld('aniplayDesktop', {
   platform: process.platform,
   defaultServerUrl: config.defaultServerUrl,
+  remoteServerUrl: config.remoteServerUrl || '',
   configured: config.configured, // 已在 config.json 里写好服务器地址
+  proxyMode: Boolean(config.proxyMode), // 前端走本地磁盘，/api/* 由 Electron 主进程转发
+  openExternal: (url) => ipcRenderer.invoke('aniplay:open-external', url),
 })
