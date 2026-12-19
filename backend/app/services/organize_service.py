@@ -138,6 +138,15 @@ async def _organize_task_locked(app: Any, task_id: int) -> OrganizeOutcome:
             or parsed.title
         )
         season = int(row["season"] or row["sub_season"] or parsed.season or 1)
+        task_episode = row["episode"]
+        if task_episode in ("后篇", "後篇", "下集"):
+            async with db.execute(
+                """SELECT 1 FROM download_tasks WHERE show_title=? AND COALESCE(season,1)=?
+                   AND (episode IN ('中篇','中集') OR raw_title LIKE '%中篇%' OR raw_title LIKE '%中集%')""",
+                (show_title, season),
+            ) as cur:
+                if await cur.fetchone():
+                    task_episode = "03"
         source = Path(source_text) if source_text else Path()
         media_dir = Path(app_settings.media_dir)
         download_dir = Path(app_settings.download_dir)
@@ -177,7 +186,7 @@ async def _organize_task_locked(app: Any, task_id: int) -> OrganizeOutcome:
                         media_dir,
                         show_title,
                         season,
-                        row["episode"],
+                        task_episode,
                         app_settings.rename_template,
                         only_files,
                         download_dir,
@@ -227,6 +236,11 @@ async def _organize_task_locked(app: Any, task_id: int) -> OrganizeOutcome:
         )
         if jellyfin_error:
             notes.append(f"通知 Jellyfin 刷新失败：{jellyfin_error}（可以在设置页点“立即扫描媒体库”）")
+        await db.executemany(
+            "INSERT INTO organized_videos(task_id,episode,path) VALUES (?,?,?)",
+            [(task_id, f"{move.episode:02d}", str(move.dst)) for move in plan.moves
+             if move.kind == "video" and move.episode is not None],
+        )
         await db.execute(
             """
             UPDATE download_tasks

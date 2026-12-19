@@ -139,6 +139,8 @@ def reject_reason(item: ResourceItem, rules: Rules) -> str | None:
     if parsed.season_explicit:
         if parsed.season != rules.season:
             return f"季度不符（资源是第 {parsed.season} 季）"
+    elif rules.season > 1 and int(episode_number(parsed.episode) or 0) <= rules.episode_offset:
+        return "未标季度且编号不超过前作，不能确认是本季资源"
     elif rules.season > 1 and rules.episode_offset <= 0:
         # 没写季度：订阅第 1 季时当作第 1 季；订阅后面的季度时，只有设了“集数偏移”（说明字幕组是连续编号）才认
         return f"没标明第几季，无法确认是第 {rules.season} 季（字幕组如果是连续编号，请设置集数偏移）"
@@ -191,6 +193,7 @@ def select_items(
     seen_episodes: set[str],
     first_run: bool,
     max_downloads: int = 3,
+    start_episode: int = 0,
 ) -> Selection:
     """从已通过规则的资源里，挑出这次要下载的。
 
@@ -204,7 +207,7 @@ def select_items(
         if resource_key(item) in seen_resources:
             continue
         key = rules.episode_of(item)
-        if key is None or key in seen_episodes:
+        if key is None or key in seen_episodes or int(key) < start_episode:
             continue
         rank = _preference(item, index, rules)
         current = best.get(key)
@@ -218,8 +221,10 @@ def select_items(
     selection = Selection()
     if first_run:
         if ordered:
-            selection.to_download = [ordered[-1]]
-            selection.to_baseline = ordered[:-1]
+            latest = max(int(rules.episode_of(i) or 0) for i in candidates)
+            if int(rules.episode_of(ordered[-1]) or 0) == latest:
+                selection.to_download = [ordered.pop()]
+            selection.to_baseline = ordered
     else:
         selection.to_download = ordered[:max_downloads]
         selection.deferred = max(0, len(ordered) - max_downloads)

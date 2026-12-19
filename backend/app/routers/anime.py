@@ -44,6 +44,8 @@ async def search(
 
 class EpisodeProgress(BaseModel):
     task_id: int
+    raw_title: str = ""
+    season: int | None = None
     episode: str | None
     status: str  # downloading / paused / completed / failed / organized
     progress: float
@@ -112,7 +114,7 @@ async def library(request: Request) -> LibraryResponse:
             """
             SELECT id, bangumi_id, raw_title, show_title, season, episode,
                    status, organize_status, created_at
-            FROM download_tasks
+            FROM task_episodes
             WHERE bangumi_id IS NOT NULL
             """
         ) as cur:
@@ -171,7 +173,7 @@ async def library(request: Request) -> LibraryResponse:
             if status in ("completed", "organized"):
                 ep = (t["episode"] or "").strip()
                 if ep:
-                    seen_episodes.add(ep)
+                    seen_episodes.add(f"{t['season'] or 1}:{int(ep) if ep.isdigit() else ep}")
                 else:
                     undifferentiated_completed += 1
             elif status == "downloading":
@@ -246,8 +248,8 @@ async def progress(request: Request, subject_id: int = Path(..., ge=1)) -> Anime
             sub = await cur.fetchone()
         async with db.execute(
             """
-            SELECT id, episode, status, progress, organize_status, organize_error, organize_note, error_message
-            FROM download_tasks WHERE bangumi_id = ? ORDER BY episode, id
+            SELECT id, raw_title, season, episode, status, progress, organize_status, organize_error, organize_note, error_message
+            FROM task_episodes WHERE bangumi_id = ? ORDER BY episode, id
             """,
             (subject_id,),
         ) as cur:
@@ -256,7 +258,7 @@ async def progress(request: Request, subject_id: int = Path(..., ge=1)) -> Anime
         await db.close()
     episodes = [
         EpisodeProgress(
-            task_id=t["id"],
+            task_id=t["id"], raw_title=t["raw_title"], season=t["season"],
             episode=t["episode"],
             status=t["status"],
             progress=float(t["progress"] or 0),

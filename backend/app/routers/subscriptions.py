@@ -208,10 +208,11 @@ async def update_subscription(
         )
         if any(k in updates and updates[k] != existing[k] for k in rule_fields):
             updates["baseline_done"] = 0
+            updates["start_episode"] = None
         if updates:
             set_clause = ", ".join(f"{k} = ?" for k in updates)
             await db.execute(
-                f"UPDATE subscriptions SET {set_clause} WHERE id = ?",
+                f"UPDATE subscriptions SET {set_clause}, revision = revision + 1 WHERE id = ?",
                 (*updates.values(), sub_id),
             )
             await db.commit()

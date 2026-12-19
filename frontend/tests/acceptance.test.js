@@ -32,3 +32,58 @@ test('17 changing subject never deletes the previous subscription', async () => 
   await page.toggleSubscription()
   assert.deepEqual(actions, [2])
 })
+
+import * as episodes from '../src/utils/episodes.js'
+
+function picker(resources, overrides = {}) {
+  const actions = []
+  const state = setup('components/EpisodePicker.vue', 'const props =', '</script>', {
+    ...episodes, onMounted() {}, onBeforeUnmount() {},
+    defineProps: () => ({ resources, season:1, offset:0, totalEpisodes:12, ...overrides }),
+    getAnimeProgress: async () => ({episodes:[]}), createDownload: async data => actions.push(data),
+  }, 'fillAll,readyEpisodes,selectedEp,tiles,grouped')
+  return { ...state, actions }
+}
+
+function item(season, episode) {
+  return { title:'S'+season+'E'+episode, magnet:'mock', parsed:{
+    season, season_explicit:true, episode:String(episode), resolution:season===1?'1080p':'720p',
+  }}
+}
+
+test('18 fill limits suggestions to the requested season', async () => {
+  const ambiguous = item(1,2)
+  ambiguous.parsed.season_explicit = false
+  const view = picker([item(1,1),item(2,1),ambiguous], {season:2})
+  await view.fillAll()
+  assert.deepEqual(view.actions.map(a=>a.raw_title), ['S2E1'])
+  assert.deepEqual(view.grouped.value.others.map(a=>a.title), ['S1E2'])
+})
+
+import { EventEmitter } from 'node:events'
+test('27 desktop checks actual health payload', async () => {
+  for (const [statusCode, body, state] of [
+    [404, 'missing', 'occupied'], [200, '{}', 'occupied'],
+    [200, '{"status":"ok","version":"1","schema_version":8}', 'ready'],
+  ]) {
+    const http = {get(url, opts, cb) {
+      const res = Object.assign(new EventEmitter(), {statusCode, setEncoding() {}})
+      cb(res)
+      res.emit('data',body)
+      res.emit('end')
+      return new EventEmitter()
+    }}
+    const probe = setup('../../desktop/main.js', 'function checkLocalBackend', 'function sleep',
+      {http,LOCAL_BACKEND_URL:'mock'}, 'checkLocalBackend')
+    assert.equal(await probe.checkLocalBackend(), state)
+  }
+})
+
+test('29 split releases have stable numbers in any order', () => {
+  for (const titles of [['前篇','后篇'],['前篇','中篇','后篇'],['上集','中集','下集']]) {
+    const input = titles.map(title => ({ title, magnet:'x' })).reverse()
+    const {parts} = episodes.groupByPart(input, {})
+    assert.deepEqual(parts.map(p=>p.label), titles)
+    assert.deepEqual(parts.map(p=>p.order), titles.map((_,i)=>i+1))
+  }
+})

@@ -43,6 +43,7 @@ class PlannedMove:
     dst: Path
     kind: str  # "video" 或 "subtitle"
     digest: str
+    episode: int | None = None
 
 
 def _digest(path: Path) -> str:
@@ -61,7 +62,7 @@ class Plan:
         """存进数据库的“整理清单”：删掉种子之前先记下要做什么，中途崩溃后也能接着做完。"""
         return json.dumps(
             {
-                "moves": [{"src": str(m.src), "dst": str(m.dst), "kind": m.kind, "digest": m.digest} for m in self.moves],
+                "moves": [{"src": str(m.src), "dst": str(m.dst), "kind": m.kind, "digest": m.digest, "episode": m.episode} for m in self.moves],
                 "skipped": self.skipped,
             },
             ensure_ascii=False,
@@ -71,7 +72,7 @@ class Plan:
     def from_json(cls, text: str) -> "Plan":
         data = json.loads(text)
         return cls(
-            moves=[PlannedMove(Path(m["src"]), Path(m["dst"]), m["kind"], m.get("digest", "")) for m in data["moves"]],
+            moves=[PlannedMove(Path(m["src"]), Path(m["dst"]), m["kind"], m.get("digest", ""), m.get("episode")) for m in data["moves"]],
             skipped=list(data.get("skipped", [])),
         )
 
@@ -162,9 +163,12 @@ def validate_name_template(template: str) -> str:
     """
     template = template.strip()
     try:
-        names = {name for _, name, _, _ in string.Formatter().parse(template) if name is not None}
+        fields = list(string.Formatter().parse(template))
+        names = {name for _, name, _, _ in fields if name is not None}
     except ValueError as exc:
         raise ValueError(f"模板里的大括号不成对：{exc}") from exc
+    if any(spec or conversion for _, _, spec, conversion in fields):
+        raise ValueError("不支持格式修饰符，请使用 {title} - S{season}E{episode}，季集号会自动补零")
     unknown = names - _TEMPLATE_FIELDS
     if unknown:
         raise ValueError(f"模板里有不认识的占位符：{{{sorted(unknown)[0]}}}，只能用 {{title}} {{season}} {{episode}}")
@@ -213,7 +217,11 @@ def build_plan(
     title_dir = sanitize_name(show_title)
     season_dir = media_dir / title_dir / f"Season {season:02d}"
 
-    files = [f for f in only_files if f.is_file()] if only_files is not None else _list_files(source)
+    if only_files is not None:
+        missing = [f.name for f in only_files if not f.is_file()]
+        if missing:
+            raise OrganizeError("缺少所选文件，请重新校验：" + "、".join(missing))
+    files = only_files if only_files is not None else _list_files(source)
     videos = [f for f in files if f.suffix.lower() in VIDEO_EXTENSIONS]
     subtitles = [f for f in files if f.suffix.lower() in SUBTITLE_EXTENSIONS]
 
@@ -258,7 +266,7 @@ def build_plan(
             )
         used_destinations[dst] = video
         video_targets[video] = dst
-        plan.moves.append(PlannedMove(video, dst, "video", _digest(video)))
+        plan.moves.append(PlannedMove(video, dst, "video", _digest(video), episode))
 
     if not video_targets:
         detail = "；".join(plan.skipped) if plan.skipped else "里面没有视频文件"

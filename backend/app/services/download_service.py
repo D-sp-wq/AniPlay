@@ -3,11 +3,13 @@
 做三件事：按 info_hash 去重、把种子推给 qBittorrent、在数据库里记一条下载任务。
 """
 
+import asyncio
 from datetime import datetime, timedelta, timezone
 import aiosqlite
 import httpx
 
 from app.services.downloaders import DownloaderError, QBittorrentDownloader, TorrentRejected
+from app.services.downloaders.qbittorrent import SubmissionUncertain
 from app.services.settings_store import AppSettingsInternal
 from app.services.net_safety import UnsafeUrl, ensure_public_http_url
 from app.services.sources.base import extract_info_hash, normalize_info_hash
@@ -15,6 +17,10 @@ from app.services.sources.base import extract_info_hash, normalize_info_hash
 
 class InvalidDownloadTarget(ValueError):
     """推送的链接或哈希格式不对，message 可直接显示给用户。"""
+
+
+class SubscriptionChanged(Exception):
+    """检查期间订阅已暂停或规则有变化。"""
 
 
 class DuplicateDownload(Exception):
@@ -102,6 +108,7 @@ async def push_download(
     subscription_id: int | None = None,
     show_title: str | None = None,
     season: int | None = None,
+    revision: int | None = None,
 ) -> int:
     """推送下载并记录任务，返回任务 id。
 
@@ -125,6 +132,17 @@ async def push_download(
     if http_client is not None and target.lower().startswith(("http://", "https://")):
         torrent_file = await fetch_torrent_file(http_client, target)
 
+    if revision is not None:
+        # 拉取种子文件可能很慢，在写任务前重新确认。
+        await db.execute("BEGIN IMMEDIATE")
+        async with db.execute(
+            "SELECT 1 FROM subscriptions WHERE id=? AND enabled=1 AND revision=?",
+            (subscription_id, revision),
+        ) as cur:
+            if await cur.fetchone() is None:
+                await db.rollback()
+                raise SubscriptionChanged
+
     # 先记下任务再交给下载器：万一中途崩溃，留下的是“没有种子的记录”（页面会提示失败），
     # 而不是“没人管的种子”（永远不会被整理）。下载器拒绝或出错时把记录撤掉。
     cursor = await db.execute(
@@ -135,6 +153,7 @@ async def push_download(
             show_title, season
         )
         VALUES (?, ?, ?, ?, ?, ?, 'qbittorrent', ?, 'downloading', ?, ?)
+        ON CONFLICT(info_hash) DO NOTHING
         """,
         (
             subscription_id,
@@ -148,6 +167,9 @@ async def push_download(
             season,
         ),
     )
+    if cursor.rowcount == 0:
+        await db.rollback()
+        raise DuplicateDownload(resolved_hash)
     task_id = cursor.lastrowid
     await db.commit()
     try:
@@ -157,7 +179,13 @@ async def push_download(
             upload_limit_kbps=app_settings.upload_limit_kbps,
             torrent_file=torrent_file,
         )
-    except BaseException:
+    except (SubmissionUncertain, asyncio.CancelledError, TimeoutError):
+        # 保留 hash，让下一次同步查询下载器。明确拒绝才撤销任务。
+        await db.execute("UPDATE download_tasks SET error_message=? WHERE id=?",
+                         ("等待下载器确认接收", task_id))
+        await db.commit()
+        raise
+    except DownloaderError:
         await db.execute("DELETE FROM download_tasks WHERE id = ?", (task_id,))
         await db.commit()
         raise
@@ -169,12 +197,12 @@ async def push_download(
 
 def map_qb_state(qb_state: str, progress: float) -> str:
     lowered = qb_state.lower()
+    if lowered in ("error", "missingfiles", "unknown"):
+        return "failed"
     if progress >= 1.0 or lowered in ("uploading", "stalledup", "queuedup", "forcedup", "pausedup", "stoppedup"):
         return "completed"
     if lowered in ("pauseddl", "stoppeddl"):
         return "paused"
-    if lowered in ("error", "missingfiles"):
-        return "failed"
     return "downloading"
 
 

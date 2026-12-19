@@ -145,3 +145,21 @@ async def test_trigger_migration_runs(tmp_path):
         encoding="utf-8",
     )
     assert await init_db(tmp_path / "test.db", migrations) == 1
+
+
+async def test_backup_failure_stops_migration(tmp_path, monkeypatch):
+    from app import backup
+    db = tmp_path / "data.db"
+    (tmp_path / "001_start.sql").write_text("CREATE TABLE a (x);")
+    await init_db(db, tmp_path)
+    (tmp_path / "002_next.sql").write_text("ALTER TABLE a ADD COLUMN y;")
+    with monkeypatch.context() as mp:
+        mp.setattr(backup, "backup_database", lambda *args: None)
+        with pytest.raises(MigrationError, match="备份失败"):
+            await init_db(db, tmp_path)
+    conn = await connect(db)
+    try:
+        assert await get_schema_version(conn) == 1
+    finally:
+        await conn.close()
+    assert await init_db(db, tmp_path) == 2

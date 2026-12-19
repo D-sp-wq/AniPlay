@@ -26,6 +26,7 @@ from app.services.download_service import (
     push_download,
 )
 from app.services.downloaders import DownloaderError, TorrentRejected
+from app.services.download_service import SubscriptionChanged
 from app.services.settings_store import read_app_settings
 from app.services.sources import search_resources
 from app.services.sources.base import ResourceItem
@@ -67,19 +68,17 @@ async def _load_seen(
     resources: set[str] = set()
     episodes: set[str] = set()
     async with db.execute(
-        "SELECT resource_key, episode_key FROM subscription_seen WHERE subscription_id = ?",
-        (sub_id,),
+        "SELECT resource_key, episode_key FROM subscription_seen WHERE subscription_id = ? AND season = ?",
+        (sub_id, rules.season),
     ) as cursor:
         async for row in cursor:
             resources.add(str(row["resource_key"]))
             if row["episode_key"]:
                 episodes.add(str(row["episode_key"]))
     async with db.execute(
-        "SELECT info_hash, episode FROM download_tasks WHERE subscription_id = ?", (sub_id,)
+        "SELECT episode FROM task_episodes WHERE subscription_id = ? AND season = ?", (sub_id, rules.season)
     ) as cursor:
         async for row in cursor:
-            if row["info_hash"]:
-                resources.add(str(row["info_hash"]).lower())
             key = episode_key(row["episode"], 0)  # 已经是本季编号，不能再减一次偏移
             if key:
                 episodes.add(key)
@@ -97,16 +96,16 @@ async def _remember(
         await db.execute(
             """
             INSERT OR IGNORE INTO subscription_seen
-                (subscription_id, resource_key, episode_key, title, kind)
-            VALUES (?, ?, ?, ?, ?)
+                (subscription_id, resource_key, episode_key, title, kind, season)
+            VALUES (?, ?, ?, ?, ?, ?)
             """,
             # “失败”的资源不占用集数：同一集的其他版本下次还可以试
-            (sub_id, resource_key(item), None if kind == "failed" else rules.episode_of(item), item.title, kind),
+            (sub_id, resource_key(item), None if kind == "failed" else rules.episode_of(item), item.title, kind, rules.season),
         )
 
 
 async def _record_result(
-    db: aiosqlite.Connection, sub_id: int, outcome: PollOutcome, *, baseline_done: bool
+    db: aiosqlite.Connection, sub_id: int, outcome: PollOutcome, *, baseline_done: bool, revision: int | None = None
 ) -> None:
     await db.execute(
         """
@@ -115,9 +114,9 @@ async def _record_result(
             last_check_status = ?,
             last_check_message = ?,
             baseline_done = CASE WHEN ? THEN 1 ELSE baseline_done END
-        WHERE id = ?
+        WHERE id = ? AND (? IS NULL OR revision = ?)
         """,
-        (outcome.status, outcome.message, 1 if baseline_done else 0, sub_id),
+        (outcome.status, outcome.message, 1 if baseline_done else 0, sub_id, revision, revision),
     )
     await db.commit()
 
@@ -163,6 +162,10 @@ async def _poll_locked(app: Any, sub_id: int) -> PollOutcome:
     finally:
         await db.close()
 
+    changed = PollOutcome("ok", "订阅已暂停或规则已变更，已停止本轮检查")
+    if not sub["enabled"]:
+        return changed
+
     # 1. 检索（不占着数据库连接）
     try:
         response = await asyncio.wait_for(
@@ -194,6 +197,7 @@ async def _poll_locked(app: Any, sub_id: int) -> PollOutcome:
             seen_resources=seen_resources,
             seen_episodes=seen_episodes,
             first_run=first_run,
+            start_episode=sub["start_episode"] or 0,
         )
         app_settings = await read_app_settings(db)
 
@@ -222,11 +226,14 @@ async def _poll_locked(app: Any, sub_id: int) -> PollOutcome:
                     subscription_id=sub_id,
                     show_title=title,
                     season=season,
+                    revision=sub["revision"],
                 )
                 downloaded.append(item)
                 # 推送成功后马上记下来并提交：就算后面被打断，也不会重复下载
                 await _remember(db, sub_id, rules, [item], "downloaded")
                 await db.commit()
+            except SubscriptionChanged:
+                return changed
             except DuplicateDownload:
                 # 已经在下载列表里了，只需要记一笔避免以后再考虑它
                 await _remember(db, sub_id, rules, [item], "downloaded")
@@ -244,8 +251,16 @@ async def _poll_locked(app: Any, sub_id: int) -> PollOutcome:
                 break
             except sqlite3.IntegrityError as exc:
                 # 刚好在推送时订阅被取消了（外键失败）
-                raise SubscriptionNotFound(sub_id) from exc
+                if exc.sqlite_errorcode == sqlite3.SQLITE_CONSTRAINT_FOREIGNKEY:
+                    raise SubscriptionNotFound(sub_id) from exc
+                raise
 
+        async with db.execute("SELECT enabled, revision FROM subscriptions WHERE id=?", (sub_id,)) as cur:
+            latest = await cur.fetchone()
+        if not latest:
+            raise SubscriptionNotFound(sub_id)
+        if not latest["enabled"] or latest["revision"] != sub["revision"]:
+            return changed
         await _remember(db, sub_id, rules, selection.to_baseline, "baseline")
         await db.commit()
         for item in downloaded:
@@ -282,13 +297,22 @@ async def _poll_locked(app: Any, sub_id: int) -> PollOutcome:
         if push_error:
             parts.append(f"下载器出错：{push_error}")
 
-        # 整季追完了（最后一集已经下载过）就不再每隔几十分钟去查资源站了
-        finished = False
-        if rules.max_episode and not push_error:
-            _, now_seen = await _load_seen(db, sub_id, rules)
-            finished = str(rules.max_episode) in now_seen
-            if finished:
-                await db.execute("UPDATE subscriptions SET enabled = 0 WHERE id = ?", (sub_id,))
+        # 只有追番起点至末集全部下载完才暂停；基线、已推送和失败都不算。
+        start = sub["start_episode"]
+        if first_run and candidates and not push_error:
+            start = max(int(rules.episode_of(i)) for i in candidates)
+            await db.execute("UPDATE subscriptions SET start_episode=? WHERE id=? AND revision=?",
+                             (start, sub_id, sub["revision"]))
+        if rules.max_episode and start and start <= rules.max_episode and not push_error:
+            async with db.execute(
+                """SELECT episode FROM task_episodes WHERE subscription_id=? AND season=?
+                   AND status IN ('completed','organized') AND organize_status != 'failed' """,
+                (sub_id, season),
+            ) as cur:
+                completed = {episode_key(row["episode"]) async for row in cur}
+            if all(str(i) in completed for i in range(start, rules.max_episode + 1)):
+                await db.execute("UPDATE subscriptions SET enabled=0 WHERE id=? AND revision=?",
+                                 (sub_id, sub["revision"]))
                 parts.append(f"第 {rules.max_episode} 集已下载，本季追完了，已自动暂停追踪")
                 await record_event(
                     db, "poll", f"《{title}》本季追完了，已自动暂停追踪",
@@ -305,7 +329,7 @@ async def _poll_locked(app: Any, sub_id: int) -> PollOutcome:
         # 至少有一条资源符合规则，才算建立好了“已有集数”的基线；
         # 否则下次还按“第一次”处理（只下最新一集），避免关键词写错后一口气补下所有旧集
         await _record_result(
-            db, sub_id, outcome, baseline_done=bool(candidates) and push_error is None
+            db, sub_id, outcome, baseline_done=bool(candidates) and push_error is None, revision=sub["revision"]
         )
         return outcome
     finally:

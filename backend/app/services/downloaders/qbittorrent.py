@@ -14,6 +14,10 @@ from app.services.downloaders.base import BaseDownloader, DownloaderError, Torre
 ANIPLAY_CATEGORY = "aniplay"
 
 
+class SubmissionUncertain(DownloaderError):
+    """请求已发出，尚未确认下载器是否接收。"""
+
+
 class QBittorrentDownloader(BaseDownloader):
     name = "qbittorrent"
 
@@ -117,6 +121,9 @@ class QBittorrentDownloader(BaseDownloader):
                 )
                 resp = await client.post("/api/v2/torrents/add", data=data, files=files)
                 resp.raise_for_status()
+            except (httpx.ReadError, httpx.ReadTimeout, httpx.WriteTimeout, httpx.WriteError,
+                    httpx.RemoteProtocolError) as exc:
+                raise SubmissionUncertain("下载器未确认接收，已保留任务等待核对") from exc
             except httpx.HTTPError as exc:
                 raise DownloaderError(f"推送种子到 qBittorrent 失败：{exc.__class__.__name__}") from exc
 
@@ -163,7 +170,10 @@ class QBittorrentDownloader(BaseDownloader):
             try:
                 resp = await client.get("/api/v2/torrents/files", params={"hash": gid})
                 resp.raise_for_status()
-                return [str(item["name"]) for item in resp.json() if item.get("name")]
+                selected = [item for item in resp.json() if item.get("priority", 1) != 0]
+                if any(float(item.get("progress", 1)) < 1 for item in selected):
+                    raise DownloaderError("所选文件尚未全部完成")
+                return [str(item["name"]) for item in selected if item.get("name")]
             except (httpx.HTTPError, ValueError, KeyError, TypeError) as exc:
                 raise DownloaderError(f"查询种子文件列表失败：{exc.__class__.__name__}") from exc
 

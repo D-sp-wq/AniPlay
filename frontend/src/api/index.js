@@ -88,8 +88,8 @@ export function deleteDownload(taskId, { deleteFiles = false } = {}) {
 }
 
 // 获取外部播放器直连地址：{ task_id, filename, stream_path }
-export function getPlayInfo(taskId) {
-  return apiGet(`/api/downloads/${taskId}/play-info`)
+export function getPlayInfo(taskId, episode) {
+  return apiGet(`/api/downloads/${taskId}/play-info`, Number.isInteger(episode) ? { episode } : {})
 }
 
 // 追番订阅

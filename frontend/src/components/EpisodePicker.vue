@@ -25,6 +25,8 @@ const props = defineProps({
   resources: { type: Array, default: () => [] },
   loading: { type: Boolean, default: false },
   error: { type: String, default: '' },
+  season: { type: Number, default: 1 },
+  offset: { type: Number, default: 0 },
   subscriptionId: { type: Number, default: null },
 })
 
@@ -75,6 +77,7 @@ const TASK_RANK = { done: 3, queued: 2, failed: 1 }
 const taskByEpisode = computed(() => {
   const map = new Map()
   for (const task of tasks.value) {
+    if (task.season && task.season !== props.season) continue
     const ep = episodeNumber({ parsed: { episode: task.episode } })
     if (ep == null) continue
     const state = taskState(task)
@@ -122,9 +125,11 @@ onMounted(() => {
 onBeforeUnmount(() => clearInterval(pollTimer))
 
 // ---- 按集分组 / 分篇 / 整片模式 ----
-const grouped = computed(() => groupByEpisode(props.resources, prefs.value))
-const partGrouped = computed(() => groupByPart(props.resources, prefs.value))
-const singleVersions = computed(() => sortSingleVersions(props.resources, prefs.value))
+const relevant = computed(() => props.resources.filter(item =>
+  !item.parsed?.season_explicit || item.parsed.season === props.season))
+const grouped = computed(() => groupByEpisode(relevant.value, prefs.value, props.season, props.offset))
+const partGrouped = computed(() => groupByPart(relevant.value, prefs.value, props.totalEpisodes))
+const singleVersions = computed(() => sortSingleVersions(relevant.value, prefs.value))
 
 const displayMode = computed(() => {
   if (partGrouped.value.parts.length >= 2 && (grouped.value.byEpisode.size <= 1 || props.totalEpisodes <= 3)) {
@@ -145,7 +150,7 @@ const displayMode = computed(() => {
 })
 
 const subgroupChoices = computed(() => {
-  const list = topSubgroups(props.resources)
+  const list = topSubgroups(relevant.value)
   if (prefs.value.subgroup && !list.includes(prefs.value.subgroup)) list.push(prefs.value.subgroup)
   return list
 })
@@ -202,6 +207,7 @@ const selectedPart = computed(() => {
   return {
     key: part.key,
     label: part.label,
+    episode: String(part.order).padStart(2, '0'),
     state: partStateOf(part.key),
     versions: part.versions,
     best,
@@ -313,7 +319,7 @@ async function playTask(taskId, key) {
   playMessage.value = ''
   playError.value = ''
   try {
-    const info = await getPlayInfo(taskId)
+    const info = await getPlayInfo(taskId, key)
     const result = await openInPlayer(info.stream_path)
     playMessage.value = result.label
   } catch (e) {
@@ -338,6 +344,7 @@ async function pushVersion(item, epOrKey, episodeOverride) {
       episode: episodeOverride !== undefined ? episodeOverride : item.parsed?.episode ?? null,
       info_hash: item.info_hash ?? null,
       subscription_id: props.subscriptionId,
+      season: props.season,
       show_title: props.showTitle || null,
     })
   } catch (e) {
@@ -632,7 +639,7 @@ function chipClass(on) {
               type="button"
               :disabled="selectedPart.state === 'queued'"
               class="h-11 min-w-28 rounded-xl bg-indigo-600 px-5 text-sm font-semibold text-white transition hover:bg-indigo-500 disabled:bg-slate-300 disabled:text-slate-600 dark:disabled:bg-slate-700 dark:disabled:text-slate-300"
-              @click="pushVersion(selectedPart.best, selectedPart.key, selectedPart.best.parsed?.episode ?? selectedPart.label)"
+              @click="pushVersion(selectedPart.best, selectedPart.key, selectedPart.episode)"
             >
               {{ { queued: '下载中…', failed: '重新下载' }[selectedPart.state] || `下载${selectedPart.label}` }}
             </button>
@@ -673,7 +680,7 @@ function chipClass(on) {
                   type="button"
                   :disabled="selectedPart.state === 'queued'"
                   class="h-9 shrink-0 rounded-lg border border-slate-200 px-3 text-xs text-slate-700 transition hover:bg-slate-50 disabled:opacity-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
-                  @click="pushVersion(item, selectedPart.key, item.parsed?.episode ?? selectedPart.label)"
+                  @click="pushVersion(item, selectedPart.key, selectedPart.episode)"
                 >
                   用这个版本
                 </button>
@@ -885,7 +892,7 @@ function chipClass(on) {
             <p class="text-sm text-slate-800 dark:text-slate-200">
               {{ item.parsed?.subgroup || '未知字幕组' }}
               <span class="text-slate-500 dark:text-slate-400">
-                · {{ item.parsed?.is_collection ? '合集' : '集数认不出' }} · {{ versionSummary(item) }}
+                · {{ item.parsed?.is_collection ? '合集' : '请核对季度和集数' }} · {{ versionSummary(item) }}
               </span>
             </p>
             <p class="break-all text-xs text-slate-500 dark:text-slate-400">{{ item.title }}</p>

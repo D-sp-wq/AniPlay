@@ -44,7 +44,7 @@ def _collect_videos(directory: Path) -> list[Path]:
 def _match_video_in_list(videos: list[Path], expected_ep: int | None, *, allow_movie_fallback: bool = False) -> Path | None:
     if not videos:
         return None
-    if len(videos) == 1:
+    if len(videos) == 1 and expected_ep is None:
         return videos[0]
     target_ep = expected_ep if expected_ep is not None else (1 if allow_movie_fallback else None)
     if target_ep is not None:

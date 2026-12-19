@@ -1,12 +1,15 @@
 """下载任务管理接口：推送至 qBittorrent、info_hash 去重、进度查询与任务控制。"""
 
 import mimetypes
+from urllib.parse import urlencode
 from datetime import datetime, timedelta, timezone
 
 from fastapi import APIRouter, HTTPException, Path, Query, Request
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
+from app.services.subscription_rules import episode_key
+from app.services.parser import parse_title
 from app.services.events import record_event
 from app.services.media_stream import resolve_task_video
 from app.timeutil import iso_utc
@@ -154,6 +157,18 @@ async def create_download(request: Request, body: CreateDownloadRequest) -> Down
     db = await connect(request.app.state.settings.db_path)
     try:
         app_settings = await read_app_settings(db)
+        if body.subscription_id is not None:
+            async with db.execute("SELECT * FROM subscriptions WHERE id=?", (body.subscription_id,)) as cur:
+                sub = await cur.fetchone()
+            if not sub or body.bangumi_id not in (None, sub["bangumi_id"]):
+                raise HTTPException(409, "订阅与当前番剧不匹配，请刷新")
+            parsed = parse_title(body.raw_title)
+            if parsed.season_explicit and parsed.season != sub["season"]:
+                raise HTTPException(422, "该资源不属于订阅季度")
+            body.season = sub["season"]
+            number = episode_key(body.episode, sub["episode_offset"])
+            if number:
+                body.episode = f"{int(number):02d}"
         try:
             task_id = await push_download(
                 db,
@@ -332,7 +347,7 @@ class PlayInfoResponse(BaseModel):
     stream_path: str
 
 
-async def _get_playable_video(request: Request, task_id: int):
+async def _get_playable_video(request: Request, task_id: int, episode: int | None):
     db = await connect(request.app.state.settings.db_path)
     try:
         app_settings = await read_app_settings(db)
@@ -345,10 +360,19 @@ async def _get_playable_video(request: Request, task_id: int):
             (task_id,),
         ) as cursor:
             row = await cursor.fetchone()
+        async with db.execute(
+            "SELECT episode, path FROM organized_videos WHERE task_id=? ORDER BY episode", (task_id,)
+        ) as cur:
+            videos = await cur.fetchall()
     finally:
         await db.close()
     if row is None:
         raise HTTPException(status_code=404, detail="下载任务不存在")
+    if videos:
+        match = next((v for v in videos if episode is None or int(v["episode"]) == episode), None)
+        if match is None:
+            raise HTTPException(404, "此任务没有对应剧集")
+        row = {"organized_path": match["path"], "episode": match["episode"]}
     video_path = resolve_task_video(row, app_settings)
     if video_path is None:
         raise HTTPException(status_code=404, detail="找不到可播放的视频文件，可能还没下完或已被移走")
@@ -356,18 +380,21 @@ async def _get_playable_video(request: Request, task_id: int):
 
 
 @router.get("/{task_id}/play-info", response_model=PlayInfoResponse, summary="获取外部播放器直连地址")
-async def play_info(request: Request, task_id: int = Path(..., ge=1)) -> PlayInfoResponse:
-    video_path = await _get_playable_video(request, task_id)
+async def play_info(request: Request, task_id: int = Path(..., ge=1), episode: int | None = None) -> PlayInfoResponse:
+    video_path = await _get_playable_video(request, task_id, episode)
     token = request.app.state.auth.issue_play_token(task_id)
     stream_path = f"/api/downloads/{task_id}/stream"
-    if token:
-        stream_path = f"{stream_path}?play_token={token}"
+    params = {"play_token": token} if token else {}
+    if episode is not None:
+        params["episode"] = str(episode)
+    if params:
+        stream_path += "?" + urlencode(params)
     return PlayInfoResponse(task_id=task_id, filename=video_path.name, stream_path=stream_path)
 
 
 @router.get("/{task_id}/stream", summary="原画视频流（支持 HTTP Range 拖动）")
-async def stream_download(request: Request, task_id: int = Path(..., ge=1)) -> FileResponse:
-    video_path = await _get_playable_video(request, task_id)
+async def stream_download(request: Request, task_id: int = Path(..., ge=1), episode: int | None = None) -> FileResponse:
+    video_path = await _get_playable_video(request, task_id, episode)
     guessed, _ = mimetypes.guess_type(video_path.name)
     if not guessed and video_path.suffix.lower() == ".mkv":
         guessed = "video/x-matroska"

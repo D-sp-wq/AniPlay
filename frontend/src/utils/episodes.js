@@ -119,7 +119,7 @@ export function sortSingleVersions(resources, prefs) {
 }
 
 // 按分篇（上下集 / 前后篇 / Part 1-2）分组
-export function groupByPart(resources, prefs) {
+export function groupByPart(resources, prefs, totalEpisodes = 0) {
   const byPart = new Map() // key -> { key, label, order, versions: [] }
   const others = []
   for (const item of resources) {
@@ -140,16 +140,27 @@ export function groupByPart(resources, prefs) {
   for (const entry of byPart.values()) {
     entry.versions.sort((a, b) => versionScore(a, prefs) - versionScore(b, prefs))
   }
+  // 在所有版本都可见时决定分篇编号，不能只看单个下载文件。
+  const threeParts = totalEpisodes === 3 || byPart.has('part:middle') || byPart.has('part:mid')
+  for (const part of byPart.values()) {
+    if (['part:back', 'part:down'].includes(part.key)) part.order = threeParts ? 3 : 2
+  }
   const parts = [...byPart.values()].sort((a, b) => a.order - b.order)
   return { parts, byPart, others }
 }
 
 // 返回 { byEpisode: Map<集数, 版本列表（最好的在前）>, others: 合集和认不出集数的资源, latest: 资源里最新的一集 }
-export function groupByEpisode(resources, prefs) {
+export function groupByEpisode(resources, prefs, season = 1, offset = 0) {
   const byEpisode = new Map()
   const others = []
   for (const item of resources) {
-    const ep = episodeNumber(item)
+    let ep = episodeNumber(item)
+    if (item.parsed?.season_explicit && item.parsed.season !== season) continue
+    if (!item.parsed?.season_explicit && season > 1 && (!offset || ep <= offset)) {
+      others.push(item)
+      continue
+    }
+    if (offset && ep > offset) ep -= offset
     if (ep == null || !(item.magnet || item.torrent_url)) {
       others.push(item)
       continue

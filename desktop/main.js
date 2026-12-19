@@ -4,7 +4,7 @@ const fs = require('node:fs')
 const http = require('node:http')
 const https = require('node:https')
 const path = require('node:path')
-const { app, BrowserWindow, ipcMain, shell } = require('electron')
+const { app, BrowserWindow, ipcMain, shell, dialog } = require('electron')
 
 const LOCAL_BACKEND_URL = 'http://127.0.0.1:8000/api/health'
 const ALLOWED_EXTERNAL_PROTOCOLS = /^(?:https?|iina|infuse|potplayer|vlc|mpv):\/\//i
@@ -48,13 +48,25 @@ ipcMain.handle('aniplay:open-external', async (_event, url) => {
 function checkLocalBackend() {
   return new Promise((resolve) => {
     const req = http.get(LOCAL_BACKEND_URL, { timeout: 1000 }, (res) => {
-      res.resume()
-      resolve(res.statusCode >= 200 && res.statusCode < 500)
+      let body = ''
+      res.setEncoding('utf8')
+      res.on('data', (part) => {
+        if (body.length < 4096) body += part
+      })
+      res.on('error', () => resolve('occupied'))
+      res.on('end', () => {
+        try {
+          const data = JSON.parse(body)
+          if (res.statusCode === 200 && data.status === 'ok' && typeof data.version === 'string'
+              && Number.isInteger(data.schema_version)) return resolve('ready')
+        } catch { /* 其他应用可能返回 HTML */ }
+        resolve('occupied')
+      })
     })
-    req.on('error', () => resolve(false))
+    req.on('error', (err) => resolve(err.code === 'ECONNREFUSED' ? 'offline' : 'occupied'))
     req.on('timeout', () => {
+      resolve('occupied')
       req.destroy()
-      resolve(false)
     })
   })
 }
@@ -66,7 +78,7 @@ function sleep(ms) {
 async function waitForBackendReady(maxWaitMs = 4000) {
   const deadline = Date.now() + maxWaitMs
   while (Date.now() < deadline) {
-    if (await checkLocalBackend()) return true
+    if (await checkLocalBackend() === 'ready') return true
     await sleep(300)
   }
   return false
@@ -91,7 +103,9 @@ function findPythonExecutable(backendDir) {
 async function ensureLocalBackend() {
   if (process.env.ANIPLAY_NO_AUTO_BACKEND === '1') return
   if (readDesktopConfig().serverUrl) return // 已配置远程服务（手机），不需要本机后端
-  if (await checkLocalBackend()) return
+  const state = await checkLocalBackend()
+  if (state === 'ready') return
+  if (state === 'occupied') throw new Error('本机 8000 端口已占用或服务没有正确响应，请检查后重试。')
 
   if (app.isPackaged) {
     const exeName = process.platform === 'win32' ? 'aniplay-server.exe' : 'aniplay-server'
@@ -116,7 +130,7 @@ async function ensureLocalBackend() {
     backendProcess.on('error', () => {
       backendProcess = null
     })
-    await waitForBackendReady()
+    if (!await waitForBackendReady()) throw new Error("本机 AniPlay 服务未就绪，请检查启动日志。")
     return
   }
 
@@ -136,7 +150,7 @@ async function ensureLocalBackend() {
   backendProcess.on('error', () => {
     backendProcess = null
   })
-  await waitForBackendReady()
+  if (!await waitForBackendReady()) throw new Error("本机 AniPlay 服务未就绪，请检查启动日志。")
 }
 
 function stopLocalBackend() {
@@ -334,7 +348,13 @@ async function createWindow() {
 }
 
 app.whenReady().then(async () => {
-  await ensureLocalBackend()
+  try {
+    await ensureLocalBackend()
+  } catch (error) {
+    dialog.showErrorBox('AniPlay 启动失败', error.message)
+    app.quit()
+    return
+  }
   await createWindow()
 
   app.on('activate', () => {

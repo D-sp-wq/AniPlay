@@ -404,16 +404,22 @@ def test_finished_season_is_paused_automatically(env):
     sub_id = subscribe(env, max_episode=12)
     result = check(env, sub_id)
     assert result["downloaded"] == ["第 12 集"]
-    assert "追完" in result["message"]
+    assert "追完" not in result["message"]
+    assert sub_row(env, sub_id)["enabled"] is True
+    with sqlite3.connect(env.db) as db:
+        db.execute("UPDATE download_tasks SET status='completed'")
+    assert "追完" in check(env, sub_id)["message"]
     assert sub_row(env, sub_id)["enabled"] is False
 
 
 def test_stored_episode_is_not_offset_twice_when_loading_seen_episodes(env):
     """offset=2：本地第 5 集存成“05”，重新载入时不能被再减一次变成第 3 集，导致第 3 集被误当成已下载。"""
-    env.sources.results["某番"] = [make_item("ANi", 7, "7")]  # 连续编号 7 → 本季第 5 集
+    env.sources.results["某番"] = [make_item("ANi", 3, "3")]
     sub_id = subscribe(env, episode_offset=2)
+    check(env, sub_id)  # 起点第 1 集，之后第 3 集迟到仍应补上
+    env.sources.results["某番"] = [make_item("ANi", 7, "7")]
     check(env, sub_id)
-    assert tasks(env)[0]["episode"] == "05"
+    assert tasks(env)[1]["episode"] == "05"
     env.sources.results["某番"] = [make_item("ANi", 5, "5"), make_item("ANi", 7, "7")]  # 5 → 本季第 3 集
     assert check(env, sub_id)["downloaded"] == ["第 03 集"]
 
@@ -426,3 +432,61 @@ def test_a_page_that_is_not_rss_is_an_error_not_a_quiet_ok():
         MikanSource.parse_rss("<html><body>Just a moment...</body></html>")
     empty_but_valid = '<?xml version="1.0"?><rss version="2.0"><channel><title>x</title></channel></rss>'
     assert MikanSource.parse_rss(empty_but_valid) == []
+
+
+def test_new_season_is_independent(env):
+    sub = subscribe(env)
+    env.sources.results["某番"] = [make_item("ANi", 1, "1")]
+    check(env, sub)
+    env.client.patch(f"/api/subscriptions/{sub}", json={"season": 2})
+    env.sources.results["某番"] = [make_item("ANi", 1, "2", name="某番 S02")]
+    assert check(env, sub)["downloaded"] == ["第 01 集"]
+    assert check(env, sub)["downloaded"] == []
+    assert [x["season"] for x in tasks(env)] == [1, 2]
+
+
+def test_gap_prevents_completion(env):
+    sid = subscribe(env, max_episode=3)
+    for n in (1, 3):
+        env.sources.results["某番"] = [make_item("ANi", n, str(n))]
+        check(env, sid)
+    with sqlite3.connect(env.db) as db:
+        db.execute("UPDATE download_tasks SET status='organized'")
+    assert "追完" not in check(env, sid)["message"]
+    assert sub_row(env, sid)["enabled"]
+
+
+def test_pause_during_search(env, monkeypatch):
+    sid = subscribe(env)
+    async def search(*args, **kwargs):
+        with sqlite3.connect(env.db) as db:
+            db.execute("UPDATE subscriptions SET enabled=0 WHERE id=?", (sid,))
+        return ResourceSearchResponse(items=[make_item("ANi", 1, "a")])
+    monkeypatch.setattr(subscription_service, "search_resources", search)
+    assert env.client.post("/api/subscriptions/check-all").json()["downloaded"] == 0
+    assert not env.qb.added and not tasks(env)
+
+
+def test_manual_uses_subscription_offset(env):
+    sid = subscribe(env, season=2, episode_offset=12)
+    for ep, digit in [("13","a"), ("01","b")]:
+        res = env.client.post("/api/downloads", json={
+            "subscription_id":sid, "episode":ep, "raw_title": "X S02 - " + ep,
+            "magnet_or_torrent":magnet(digit)})
+        assert res.status_code == 201
+        assert res.json()["episode"] == "01" and res.json()["season"] == 2
+
+
+def test_skip_previous_finale_when_continuous(env):
+    sid = subscribe(env, season=2, episode_offset=12, max_episode=12)
+    env.sources.results["某番"] = [make_item("ANi", 12, "a"), make_item("ANi", 13, "b")]
+    assert check(env, sid)["downloaded"] == ["第 01 集"]
+    assert env.qb.added == [magnet("b")] and sub_row(env, sid)["enabled"]
+
+
+def test_late_old_results_do_not_backfill(env):
+    sid = subscribe(env)
+    env.sources.results["某番"] = [make_item("ANi", 8, "8")]
+    check(env, sid)
+    env.sources.results["某番"] = [make_item("ANi", n, str(n)) for n in range(1, 10)]
+    assert check(env, sid)["downloaded"] == ["第 09 集"]

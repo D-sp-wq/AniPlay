@@ -594,6 +594,8 @@ watch(
           :resources="resources"
           :loading="resourceLoading"
           :error="resourceError"
+          :season="subscription?.season || subRules.season || 1"
+          :offset="subscription?.episode_offset || 0"
           :subscription-id="subscription?.id ?? null"
         />
 

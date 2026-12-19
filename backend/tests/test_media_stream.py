@@ -150,3 +150,12 @@ async def test_stream_play_token_auth(tmp_path, monkeypatch):
         # 用 task1 的 token 访问 task2 返回 401
         token_val = stream_path.split("play_token=", 1)[1]
         assert client.get(f"/api/downloads/{task1 + 1}/stream?play_token={token_val}").status_code == 401
+
+
+async def test_missing_second_episode_does_not_play_first(tmp_path, monkeypatch):
+    directory = tmp_path / "Anime" / "Show" / "Season 01"
+    directory.mkdir(parents=True)
+    (directory / "X - S01E01.mkv").touch()
+    task = await _setup_dirs_and_task(tmp_path, organized_path=directory, episode="02")
+    with _make_client(tmp_path, monkeypatch) as client:
+        assert client.get(f"/api/downloads/{task}/play-info").status_code == 404
