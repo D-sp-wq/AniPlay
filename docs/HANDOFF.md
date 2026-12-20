@@ -9,6 +9,7 @@
 
 后端功能（浏览番剧 → 检索资源 → 一键下载 → 自动订阅 → 自动整理进 Jellyfin 媒体库）已全部做完，并经过两轮独立审查加固。前端打磨进行中：顶栏状态条、逛番提速（F0）、**选集下载改版（F0b）** 已完成；下一步见第 0 节"最新一轮"末尾。
 
+- 2026-12-20：界面提速（返回秒回原位、数据先显示后刷新、资源预检索、gzip 与长期缓存，见 `CHANGELOG.md`）连同上一轮的「我的库 / 活动页 / 搜索弹窗」已推送 `main`（用户同意）；前端已手动装到手机（旧前端备份 `/data/local/tmp/aniplay-frontend-backup-20261220.tar`）。
 - 2026-12-18 晚：所有工作已合并进 `main` 并推送 GitHub（用户明确同意）。homedroid 会在几分钟内从 `main` 自动重新部署，**部署后请在手机上确认**（见第 0 节）。
 - 后端测试：`305 passed`；前端 `npm run build` 通过。
 - 用户可见变化记在根目录 [`CHANGELOG.md`](../CHANGELOG.md)（新的在上面）。
@@ -89,7 +90,11 @@ adb shell "su -mm -c 'cd $A/srv/aniplay/backend && tar -cf /data/local/tmp/anipl
 curl http://192.168.1.100:8001/api/health      # 应返回 schema_version 6
 ```
 
-只改前端时可以跳过后端那几步。注意：
+只改前端时可以跳过后端那几步。
+
+**adb 连不上手机时的备用路线**（2026-12-20 实际用过）：Mac 上 `ssh phone-root` 进 Debian 调试环境（root），再用 `nsenter -t 1 -m -- /system/bin/sh -c "..."` 进入安卓本身的文件系统，等同于 `adb shell su -mm -c`。传文件可以 `cat 文件 | ssh phone-root 'cat > /sdcard/x.tar && nsenter -t 1 -m -- /system/bin/sh -c "cp /sdcard/x.tar /data/local/tmp/ ..."'`（Debian 里看得到 `/sdcard`，看不到 `/data/data`）。Mac 的 SSH 密钥有口令，需要用户先解锁过。
+
+注意：
 
 - `pkill -f "python -m app.main"` 会连执行它的 shell 一起杀（退出码 143，属预期）；上面用 `[p]ython` 的写法避免这个问题。
 - 迁移目录里混进 `._*.sql` 以前会让启动失败；现在加载器会忽略隐藏文件，但仍建议用 `COPYFILE_DISABLE=1`。
