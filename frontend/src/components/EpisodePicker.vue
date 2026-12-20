@@ -2,7 +2,7 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 
-import { createDownload, getAnimeProgress, getAppSettings, updateAppSettings } from '../api'
+import { createDownload, getAnimeProgress, getAppSettings, getPlayLink, updateAppSettings } from '../api'
 import {
   episodeNumber,
   groupByEpisode,
@@ -11,6 +11,7 @@ import {
   topSubgroups,
   versionSummary,
 } from '../utils/episodes'
+import { isMacComputer, openInIina } from '../utils/player'
 
 const props = defineProps({
   bangumiId: { type: Number, required: true },
@@ -152,6 +153,7 @@ function selectEpisode(ep) {
   selectedEp.value = ep
   showOthers.value = false
   showRaw.value = false
+  playError.value = ''
 }
 
 const selected = computed(() => {
@@ -166,8 +168,32 @@ const selected = computed(() => {
     others: versions.slice(1),
     note: mismatchNote(best, prefs.value),
     taskNote: taskByEpisode.value.get(ep)?.task?.note || '',
+    task: taskByEpisode.value.get(ep)?.task || null,
   }
 })
+
+// ---- 播放（目前只支持 Mac 上的 IINA）----
+const canUseIina = isMacComputer()
+const playing = ref(false)
+const playError = ref('')
+// 整理进媒体库后才能播放（下载完还没整理时文件还在下载目录里）
+const playableTask = computed(() =>
+  selected.value.task && selected.value.task.organize_status === 'done' ? selected.value.task : null,
+)
+
+async function playInIina() {
+  if (!playableTask.value || playing.value) return
+  playing.value = true
+  playError.value = ''
+  try {
+    const link = await getPlayLink(playableTask.value.task_id)
+    openInIina(link.url)
+  } catch (e) {
+    playError.value = e.message
+  } finally {
+    playing.value = false
+  }
+}
 
 // ---- 下载 ----
 async function pushVersion(item, ep) {
@@ -355,6 +381,29 @@ function chipClass(on) {
         <p v-if="selected.state === 'failed' && selected.taskNote" class="text-sm text-rose-600 dark:text-rose-400">
           上次下载出错：{{ selected.taskNote }}。可以换个版本重新下，或到下载页处理。
         </p>
+
+        <!-- 已整理进媒体库：直接用 IINA 播放 -->
+        <div
+          v-if="selected.state === 'done' && canUseIina"
+          class="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3.5 dark:border-emerald-800 dark:bg-emerald-950/40"
+        >
+          <p class="text-sm text-slate-700 dark:text-slate-200">
+            {{
+              playableTask
+                ? '这一集已经在媒体库里了，用 IINA 直接播放（可以拖动进度条）。'
+                : '这一集下载好了，正在整理进媒体库，整理好后就能播放。'
+            }}
+          </p>
+          <button
+            type="button"
+            :disabled="!playableTask || playing"
+            class="h-11 min-w-28 rounded-xl bg-emerald-600 px-5 text-sm font-semibold text-white transition hover:bg-emerald-500 disabled:bg-slate-300 disabled:text-slate-600 dark:disabled:bg-slate-700 dark:disabled:text-slate-300"
+            @click="playInIina"
+          >
+            {{ playing ? '正在打开…' : '▶ 用 IINA 播放' }}
+          </button>
+        </div>
+        <p v-if="playError" class="text-sm text-rose-600 dark:text-rose-400">播放失败：{{ playError }}</p>
 
         <div
           v-if="selected.best"

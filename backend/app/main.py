@@ -40,6 +40,7 @@ from app.routers import (
     events as events_router,
     health,
     jellyfin as jellyfin_router,
+    media as media_router,
     resources,
     settings as settings_router,
     subscriptions,
@@ -249,7 +250,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         allow_headers=["*"],
     )
     # 压缩大于 1KB 的响应（前端 JS/CSS、日历、资源检索结果），在外网（Tailscale）访问时明显更快
-    app.add_middleware(GZipMiddleware, minimum_size=1000)
+    app.add_middleware(_GZipExceptMedia, minimum_size=1000)
     app.state.settings = settings
     # 同一时间只允许一个整理在运行（定时任务和手动点击不会同时搬文件）
     app.state.organize_lock = asyncio.Lock()
@@ -269,6 +270,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(settings_router.router)
     app.include_router(jellyfin_router.router)
     app.include_router(events_router.router)
+    app.include_router(media_router.router)
     _mount_frontend(app, settings)
     return app
 
@@ -302,6 +304,16 @@ def _mount_frontend(app: FastAPI, settings: Settings) -> None:
         if candidate.is_file() and candidate.is_relative_to(resolved_root):
             return FileResponse(candidate)
         return index_response()
+
+
+class _GZipExceptMedia(GZipMiddleware):
+    """压缩网页和接口响应，但不碰视频：视频本来就压缩过，再压只会拖慢手机，还会让播放器没法拖动进度条。"""
+
+    async def __call__(self, scope, receive, send) -> None:
+        if scope["type"] == "http" and scope["path"].startswith(media_router.STREAM_PREFIX):
+            await self.app(scope, receive, send)
+            return
+        await super().__call__(scope, receive, send)
 
 
 class _ImmutableStaticFiles(StaticFiles):

@@ -181,9 +181,9 @@ function createWindow() {
     },
   })
 
-  // 外部链接（如 Bangumi 条目页）交由系统默认浏览器打开
+  // 外部链接（如 Bangumi 条目页）交由系统默认浏览器打开；iina:// 交给 IINA 播放
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
-    if (/^https?:\/\//i.test(url)) {
+    if (/^https?:\/\//i.test(url) || /^iina:\/\/weblink\?/i.test(url)) {
       shell.openExternal(url)
     }
     return { action: 'deny' }

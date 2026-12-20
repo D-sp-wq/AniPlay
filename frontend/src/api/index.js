@@ -163,6 +163,11 @@ export function getAnimeProgress(bangumiId) {
   return apiGet(`/api/anime/${bangumiId}/progress`)
 }
 
+// 某一集（下载任务）的播放地址，交给 IINA 等播放器。返回 { url, filename }，url 以 / 开头、几个小时内有效
+export function getPlayLink(taskId) {
+  return apiPost(`/api/media/${taskId}/play-link`)
+}
+
 // 我的库（已订阅或有下载记录的番剧汇总）：{ items: [...] }
 export function getLibrary() {
   return apiGet('/api/anime/library')
