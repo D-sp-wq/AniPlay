@@ -180,3 +180,87 @@ def test_format_size_ignores_placeholder_values():
 
     assert format_size(1) is None
     assert format_size(524288000) == "500.0 MB"
+
+
+def test_warmup_prefetches_library_titles_for_detail_page(tmp_path, monkeypatch):
+    """后台预检索：开启中的订阅、最近下载过的番先查好，详情页再检索时直接用缓存。"""
+    import asyncio
+    import json
+    import sqlite3
+
+    from app.services import resource_warmup
+
+    monkeypatch.setattr(resource_warmup, "WARM_GAP_SECONDS", 0)
+    queries: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        queries.append(request.url.params.get("searchstr") or request.url.params.get("keyword") or "")
+        if "mikan" in request.url.host:
+            return httpx.Response(200, text=MIKAN_RSS)
+        return httpx.Response(200, text=DMHY_RSS)
+
+    monkeypatch.setattr(
+        main_module,
+        "create_http_client",
+        lambda settings: httpx.AsyncClient(transport=httpx.MockTransport(handler)),
+    )
+    app = main_module.create_app(Settings(data_dir=tmp_path))
+    with TestClient(app) as client:
+        db = sqlite3.connect(app.state.settings.db_path)
+        # 第 4 部没有详情缓存（没打开过详情页），应被跳过
+        for bid, title in ((1, "葬送的芙莉莲"), (2, "暂停的番"), (3, "最近下载的番")):
+            db.execute(
+                "INSERT INTO metadata_cache (cache_key, payload, fetched_at, expires_at) VALUES (?, ?, ?, ?)",
+                (f"bangumi:subject:v2:{bid}", json.dumps({"title": title}), "2026-01-01", "2026-01-01"),
+            )
+        db.execute("INSERT INTO subscriptions (bangumi_id, title) VALUES (1, '订阅名')")
+        db.execute("INSERT INTO subscriptions (bangumi_id, title, enabled) VALUES (2, '暂停', 0)")
+        db.execute(
+            "INSERT INTO download_tasks (bangumi_id, raw_title, magnet_or_torrent) VALUES (3, 'x', 'magnet:?')"
+        )
+        db.execute(
+            "INSERT INTO download_tasks (bangumi_id, raw_title, magnet_or_torrent) VALUES (4, 'y', 'magnet:?')"
+        )
+        db.commit()
+        db.close()
+
+        assert asyncio.run(resource_warmup.titles_to_warm(app)) == ["葬送的芙莉莲", "最近下载的番"]
+
+        client.portal.call(resource_warmup.warmup_job, app)
+        calls_after_warmup = len(queries)
+        assert calls_after_warmup == 4  # 两部番 × 两个资源站
+
+        # 详情页的检索参数（全部资源站、100 条）命中预检索的缓存，不再访问资源站
+        resp = client.get("/api/resources/search", params={"q": "葬送的芙莉莲", "source": "all", "limit": 100})
+        assert resp.status_code == 200
+        assert len(resp.json()["items"]) >= 1
+        assert len(queries) == calls_after_warmup
+
+
+def test_warmup_survives_source_errors(tmp_path, monkeypatch):
+    import json
+    import sqlite3
+
+    from app.services import resource_warmup
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectTimeout("timeout")
+
+    monkeypatch.setattr(
+        main_module,
+        "create_http_client",
+        lambda settings: httpx.AsyncClient(transport=httpx.MockTransport(handler)),
+    )
+    app = main_module.create_app(Settings(data_dir=tmp_path))
+    with TestClient(app) as client:
+        db = sqlite3.connect(app.state.settings.db_path)
+        db.execute(
+            "INSERT INTO metadata_cache (cache_key, payload, fetched_at, expires_at) VALUES (?, ?, ?, ?)",
+            ("bangumi:subject:v2:1", json.dumps({"title": "葬送的芙莉莲"}), "2026-01-01", "2026-01-01"),
+        )
+        db.execute("INSERT INTO subscriptions (bangumi_id, title) VALUES (1, '订阅名')")
+        db.commit()
+        db.close()
+        client.portal.call(resource_warmup.warmup_job, app)  # 不抛异常
+        assert not getattr(app.state, "resource_search_cache", {})  # 出错的结果不缓存
+        assert client.get("/api/health").status_code == 200

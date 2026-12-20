@@ -115,7 +115,7 @@ APScheduler 定时 ──┘      ▼  │
   - `parser.py`：字幕组标题解析（`season_explicit` 区分"明确写了季度"）。
   - `sources/`：Mikan、DMHY；`net_safety.py`：SSRF 防护；`events.py`：活动记录；`backup.py`：数据库备份；`jellyfin.py`、`settings_store.py`、`auth.py`。
 - 数据库迁移 `migrations/001…006`：`005` 加整理清单与备注，`006` 加 `events` 表。迁移由 `database.py` 在单事务里执行，脚本里不能写 `BEGIN/COMMIT`。
-- 定时任务（`main.py`）：整理检查（默认 30 秒）、订阅轮询（默认 30 分钟，启动 1 分钟后先跑一次）、备份检查（每 6 小时看一眼，超 20 小时没备份才备份）。三者都设了 `misfire_grace_time=None`（手机休眠醒来会补跑）。
+- 定时任务（`main.py`）：整理检查（默认 30 秒）、订阅轮询（默认 30 分钟，启动 1 分钟后先跑一次）、备份检查（每 6 小时看一眼，超 20 小时没备份才备份）、资源预检索（每 30 分钟，启动 3 分钟后先跑一次；`services/resource_warmup.py`，把开启中的订阅和最近 30 天下载过的番的检索结果放进详情页用的内存缓存）。都设了 `misfire_grace_time=None`（手机休眠醒来会补跑）。
 - 安全机制（都有测试）：
   - `/api` 的 Host 白名单（IP、`localhost`、无点内网名、`.local/.lan/.ts.net` 等；额外域名用 `ANIPLAY_ALLOWED_HOSTS`）。
   - 写请求的跨站拦截：`Origin` 必须同源或在 `ANIPLAY_CORS_ORIGINS` 白名单里，`Sec-Fetch-Site: cross-site` 也拒绝。

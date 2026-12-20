@@ -64,7 +64,11 @@ function submitSearch() {
 watch(
   () => route.query.q,
   (q) => {
+    // 搜索页离开后是保留着的，去别的页面时地址变了也不要清空搜索结果
+    if (route.name !== 'search') return
     const query = typeof q === 'string' ? q : ''
+    // 从详情页返回同一个搜索时，结果还在，不用重新搜
+    if (query && query === activeQuery.value && items.value.length && !error.value) return
     keywordInput.value = query
     runSearch(query)
   },

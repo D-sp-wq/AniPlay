@@ -1,9 +1,13 @@
 <!-- 首页：本季每周新番日历，支持按星期切换、搜索筛选、按热度/评分排序，点卡片进入详情页 -->
 <script setup>
-import { computed, onMounted, ref } from 'vue'
+import { computed, onActivated, onMounted, ref } from 'vue'
 
 import { getCalendar } from '../api'
 import AnimeCard from '../components/AnimeCard.vue'
+import { isOlderThan, peek, remember } from '../utils/memo'
+
+const CALENDAR_MEMO = 'calendar'
+const QUIET_REFRESH_AFTER_MS = 10 * 60 * 1000 // 回到首页时，数据超过 10 分钟才悄悄刷新
 
 // JS getDay() 返回 0(周日)~6(周六)，转换为后端约定的 1(周一)~7(周日)
 const todayWeekday = new Date().getDay() || 7
@@ -28,7 +32,16 @@ const selectedTab = ref(todayWeekday) // 1..7 或 'all'
 const sortBy = ref('watching') // 'watching' | 'score'
 const searchQuery = ref('')
 
-async function loadCalendar({ refresh = false } = {}) {
+async function loadCalendar({ refresh = false, quiet = false } = {}) {
+  if (quiet) {
+    // 后台悄悄刷新：界面上已经有数据了，不显示转圈，失败也不打扰
+    try {
+      calendarData.value = remember(CALENDAR_MEMO, await getCalendar(), { persist: true })
+    } catch {
+      // 保留现有内容
+    }
+    return
+  }
   if (refresh && calendarData.value) {
     refreshing.value = true
     refreshError.value = ''
@@ -39,7 +52,7 @@ async function loadCalendar({ refresh = false } = {}) {
   }
 
   try {
-    calendarData.value = await getCalendar({ refresh })
+    calendarData.value = remember(CALENDAR_MEMO, await getCalendar({ refresh }), { persist: true })
   } catch (e) {
     if (calendarData.value) {
       refreshError.value = e.message
@@ -53,7 +66,27 @@ async function loadCalendar({ refresh = false } = {}) {
 }
 
 onMounted(() => {
-  loadCalendar()
+  // 上次看过的日历先显示出来（关掉网页再打开也有），再到后端拿最新的
+  const cached = peek(CALENDAR_MEMO, { persist: true })
+  if (cached) {
+    calendarData.value = cached.value
+    loading.value = false
+    loadCalendar({ quiet: true })
+  } else {
+    loadCalendar()
+  }
+})
+
+// 从别的页面返回首页时（页面是保留着的），数据放久了才悄悄刷新一下
+let firstActivation = true
+onActivated(() => {
+  if (firstActivation) {
+    firstActivation = false
+    return
+  }
+  if (calendarData.value && isOlderThan(peek(CALENDAR_MEMO), QUIET_REFRESH_AFTER_MS)) {
+    loadCalendar({ quiet: true })
+  }
 })
 
 const totalCount = computed(() => {

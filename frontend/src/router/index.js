@@ -26,6 +26,12 @@ const routes = [
 const router = createRouter({
   history: createWebHashHistory(),
   routes,
+  // 点“返回”时回到离开时的位置；打开新页面时从顶部开始
+  scrollBehavior(to, from, savedPosition) {
+    if (savedPosition) return savedPosition
+    if (to.path === from.path) return false // 同一页面只是换了查询参数，不跳动
+    return { top: 0 }
+  },
 })
 
 router.afterEach((to) => {

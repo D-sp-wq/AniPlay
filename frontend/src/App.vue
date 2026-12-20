@@ -12,6 +12,9 @@ import { isOnboarded } from './utils/profiles'
 import { useStatus } from './utils/status'
 import { getTheme, setTheme } from './utils/theme'
 
+// 要保留的页面（名字就是 views 里的文件名）
+const KEEP_ALIVE_PAGES = ['HomeView', 'LibraryView', 'SearchView']
+
 const { state } = useStatus()
 const theme = ref(getTheme())
 const showOnboarding = ref(false)
@@ -192,7 +195,12 @@ const themeIcons = {
     <StatusBanner />
 
     <main class="mx-auto max-w-6xl px-4 py-6">
-      <RouterView />
+      <!-- 首页、我的库、搜索页离开后先保留着：返回时内容和滚动位置都在，不用重新加载 -->
+      <RouterView v-slot="{ Component }">
+        <KeepAlive :include="KEEP_ALIVE_PAGES">
+          <component :is="Component" />
+        </KeepAlive>
+      </RouterView>
     </main>
 
     <SearchModal :open="showSearch" @close="showSearch = false" />

@@ -12,6 +12,10 @@ import {
   getSubscriptions,
   searchResources,
 } from '../api'
+import { isOlderThan, peek, remember } from '../utils/memo'
+
+// 资源检索结果在这次打开网页期间记 5 分钟（和后端的缓存一样长），来回切换番剧时直接显示
+const RESOURCE_MEMO_MS = 5 * 60 * 1000
 
 const route = useRoute()
 const router = useRouter()
@@ -92,12 +96,22 @@ async function runResourceSearch({ refresh = false } = {}) {
   const q = resourceQuery.value.trim()
   if (!q) return
   const seq = ++resourceSearchSeq
+  const memoKey = `resources:${resourceSource.value}:${q}`
+  const cached = peek(memoKey)
+  if (!refresh && cached && !isOlderThan(cached, RESOURCE_MEMO_MS)) {
+    resources.value = cached.value.items
+    resourceWarnings.value = cached.value.warnings || []
+    resourceError.value = ''
+    resourceLoading.value = false
+    return
+  }
   resourceLoading.value = true
   resourceError.value = ''
   resourceWarnings.value = []
   try {
     const res = await searchResources(q, { source: resourceSource.value, limit: 100, refresh })
     if (seq !== resourceSearchSeq) return
+    remember(memoKey, { items: res.items, warnings: res.warnings || [] })
     resources.value = res.items
     resourceWarnings.value = res.warnings || []
   } catch (e) {
@@ -107,8 +121,29 @@ async function runResourceSearch({ refresh = false } = {}) {
   }
 }
 
+// 追番规则默认值是按哪个标题猜的；同一个标题不重复覆盖（免得冲掉正在填的规则）
+let rulesTitle = ''
+// 每次加载详情加一；旧请求回来时如果已经换了番，就不再改界面
+let detailSeq = 0
+
+// 番剧信息到了以后要做的事：填好检索关键词和追番规则的默认值
+function applyDetail(data) {
+  detail.value = data
+  const title = data.title || data.name
+  if (resourceQuery.value !== title) {
+    resourceQuery.value = title
+    runResourceSearch()
+  }
+  if (rulesTitle !== title) {
+    rulesTitle = title
+    subRules.value = { ...emptyRules(), season: guessSeason(title) }
+  }
+}
+
 async function loadDetail(id, { refresh = false } = {}) {
   if (!id) return
+  const memoKey = `detail:${id}`
+  const seq = ++detailSeq
   if (refresh && detail.value) {
     refreshing.value = true
     refreshError.value = ''
@@ -121,33 +156,50 @@ async function loadDetail(id, { refresh = false } = {}) {
     refreshError.value = ''
     imageFailed.value = false
     resources.value = []
+    resourceQuery.value = ''
+    rulesTitle = ''
     resourceError.value = ''
     resourceWarnings.value = []
     resourceSearchSeq++ // 上一部番还没回来的检索结果作废
     resourceLoading.value = false
     subMessage.value = ''
+    showRules.value = false
+    // 订阅状态只需要番剧编号，不用等番剧信息
+    loadSubscriptionState(id)
+
+    // 这次打开网页后看过这部番：先把上次的信息显示出来，下面再到后端拿最新的
+    const cached = peek(memoKey)
+    if (cached) {
+      applyDetail(cached.value)
+      loading.value = false
+    } else if (preview.value?.title) {
+      // 资源检索最慢（手机要去资源站查，要好几秒），先用卡片上的标题开始查，不等番剧信息
+      resourceQuery.value = preview.value.title
+      runResourceSearch()
+    }
   }
 
   try {
-    const data = await getAnimeDetail(id, { refresh })
-    detail.value = data
-    if (!refresh) {
-      resourceQuery.value = data.title || data.name
-      subRules.value = { ...emptyRules(), season: guessSeason(data.title || data.name) }
-      showRules.value = false
-      // 番剧信息到了就先显示页面；订阅状态和资源检索（走代理，可能要好几秒）在后台各自加载
-      loadSubscriptionState(data.id)
-      runResourceSearch()
+    const data = remember(memoKey, await getAnimeDetail(id, { refresh }))
+    if (seq !== detailSeq) return // 已经换到别的番了
+    if (refresh) {
+      detail.value = data
+    } else {
+      // 番剧信息到了就先显示页面；标题和卡片上的不一样时才重新检索资源
+      applyDetail(data)
     }
   } catch (e) {
+    if (seq !== detailSeq) return
     if (detail.value) {
       refreshError.value = e.message
     } else {
       error.value = e.message
     }
   } finally {
-    loading.value = false
-    refreshing.value = false
+    if (seq === detailSeq) {
+      loading.value = false
+      refreshing.value = false
+    }
   }
 }
 

@@ -23,6 +23,7 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
@@ -47,6 +48,7 @@ from app.routers.auth import extract_bearer_token
 from app.services.auth import AuthManager
 from app.services.bangumi import RefreshGuard
 from app.services.organize_service import auto_organize_job
+from app.services.resource_warmup import warmup_job
 from app.services.subscription_service import poll_job
 from app.timeutil import now_iso
 
@@ -121,6 +123,17 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 coalesce=True,
                 misfire_grace_time=None,
                 next_run_time=datetime.now(timezone.utc) + timedelta(seconds=120),
+            )
+            scheduler.add_job(
+                warmup_job,
+                "interval",
+                minutes=30,  # 把常看的番的资源先查好，打开详情页不用等（见 services/resource_warmup.py）
+                kwargs={"app": app},
+                id="warm-resources",
+                max_instances=1,
+                coalesce=True,
+                misfire_grace_time=None,
+                next_run_time=datetime.now(timezone.utc) + timedelta(seconds=180),
             )
             scheduler.start()
             logger.info(
@@ -235,6 +248,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         allow_methods=["*"],
         allow_headers=["*"],
     )
+    # 压缩大于 1KB 的响应（前端 JS/CSS、日历、资源检索结果），在外网（Tailscale）访问时明显更快
+    app.add_middleware(GZipMiddleware, minimum_size=1000)
     app.state.settings = settings
     # 同一时间只允许一个整理在运行（定时任务和手动点击不会同时搬文件）
     app.state.organize_lock = asyncio.Lock()
@@ -267,13 +282,17 @@ def _mount_frontend(app: FastAPI, settings: Settings) -> None:
     resolved_root = frontend_dir.resolve()
     assets_dir = resolved_root / "assets"
     if assets_dir.is_dir():
-        app.mount("/assets", StaticFiles(directory=assets_dir), name="frontend-assets")
+        app.mount("/assets", _ImmutableStaticFiles(directory=assets_dir), name="frontend-assets")
 
     index_file = resolved_root / "index.html"
 
+    def index_response() -> FileResponse:
+        # 入口页每次都向后端确认一下（没变化时只回 304），这样部署新版本后打开就是新的
+        return FileResponse(index_file, headers={"Cache-Control": "no-cache"})
+
     @app.get("/", include_in_schema=False)
     async def serve_index() -> FileResponse:
-        return FileResponse(index_file)
+        return index_response()
 
     @app.get("/{full_path:path}", include_in_schema=False)
     async def serve_spa(full_path: str) -> FileResponse:
@@ -282,7 +301,16 @@ def _mount_frontend(app: FastAPI, settings: Settings) -> None:
         candidate = (resolved_root / full_path).resolve()
         if candidate.is_file() and candidate.is_relative_to(resolved_root):
             return FileResponse(candidate)
-        return FileResponse(index_file)
+        return index_response()
+
+
+class _ImmutableStaticFiles(StaticFiles):
+    """前端构建产物（assets/ 下）的文件名里带内容指纹，内容变了文件名就变，所以可以让浏览器长期缓存。"""
+
+    def file_response(self, *args, **kwargs):
+        response = super().file_response(*args, **kwargs)
+        response.headers["Cache-Control"] = "public, max-age=31536000, immutable"
+        return response
 
 
 _SAFE_HOST_SUFFIXES = (".local", ".lan", ".internal", ".home", ".localdomain", ".localhost", ".ts.net")

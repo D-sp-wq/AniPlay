@@ -1,8 +1,11 @@
 <!-- 我的库海报墙：汇总正在追番与已下载的番剧，支持状态筛选、库内搜索、排序与一键检查新集 -->
 <script setup>
-import { computed, onMounted, ref } from 'vue'
+import { computed, onActivated, onMounted, ref } from 'vue'
 
 import { checkAllSubscriptions, getLibrary } from '../api'
+import { peek, remember } from '../utils/memo'
+
+const LIBRARY_MEMO = 'library'
 
 const items = ref([])
 const loading = ref(true)
@@ -16,15 +19,18 @@ const searchQuery = ref('')
 const sortBy = ref('recent') // 'recent' | 'downloaded' | 'title'
 const failedCovers = ref({})
 
-async function loadLibrary() {
-  loading.value = true
-  error.value = ''
+// quiet：界面上已有内容时在后台悄悄刷新，不显示转圈，失败也不清空现有内容
+async function loadLibrary({ quiet = false } = {}) {
+  if (!quiet) {
+    loading.value = true
+    error.value = ''
+  }
   try {
     const res = await getLibrary()
-    items.value = Array.isArray(res?.items) ? res.items : []
-    failedCovers.value = {}
+    items.value = remember(LIBRARY_MEMO, Array.isArray(res?.items) ? res.items : [])
+    error.value = ''
   } catch (e) {
-    error.value = e?.message || '加载我的库失败'
+    if (!quiet) error.value = e?.message || '加载我的库失败'
   } finally {
     loading.value = false
   }
@@ -50,7 +56,25 @@ async function handleCheckAll() {
 }
 
 onMounted(() => {
-  loadLibrary()
+  // 这次打开网页后看过我的库，就先显示上次的内容，再悄悄刷新
+  const cached = peek(LIBRARY_MEMO)
+  if (cached) {
+    items.value = cached.value
+    loading.value = false
+    loadLibrary({ quiet: true })
+  } else {
+    loadLibrary()
+  }
+})
+
+// 从别的页面返回时（页面是保留着的），下载进度可能变了，悄悄刷新一下
+let firstActivation = true
+onActivated(() => {
+  if (firstActivation) {
+    firstActivation = false
+    return
+  }
+  loadLibrary({ quiet: true })
 })
 
 const totalCount = computed(() => items.value.length)

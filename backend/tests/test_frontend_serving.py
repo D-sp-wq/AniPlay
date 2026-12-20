@@ -63,3 +63,32 @@ def test_without_frontend_dir_api_still_works(tmp_path, monkeypatch):
     with TestClient(app) as client:
         assert client.get("/api/health").status_code == 200
         assert client.get("/").status_code == 404
+
+
+def test_assets_cached_long_index_revalidated_and_gzip(tmp_path):
+    data_dir = tmp_path / "data"
+    dist_dir = tmp_path / "dist"
+    (dist_dir / "assets").mkdir(parents=True)
+    (dist_dir / "index.html").write_text("<html>UI</html>", encoding="utf-8")
+    (dist_dir / "assets" / "index-abc123.js").write_text("console.log('x');" * 500, encoding="utf-8")
+
+    app = create_app(Settings(data_dir=data_dir, frontend_dir=dist_dir))
+    with TestClient(app) as client:
+        r_asset = client.get("/assets/index-abc123.js", headers={"Accept-Encoding": "gzip"})
+        assert r_asset.status_code == 200
+        assert "immutable" in r_asset.headers["cache-control"]
+        assert r_asset.headers.get("content-encoding") == "gzip"
+        assert "console.log" in r_asset.text  # 客户端能正常解压
+
+        # 带 ETag 再问一次：没变化时回 304，且仍带长期缓存头
+        r_again = client.get("/assets/index-abc123.js", headers={"If-None-Match": r_asset.headers["etag"]})
+        assert r_again.status_code == 304
+
+        for path in ("/", "/some/spa/route"):
+            r_index = client.get(path)
+            assert r_index.status_code == 200
+            assert r_index.headers["cache-control"] == "no-cache"
+
+        # 接口响应也能被压缩后正常读取
+        r_health = client.get("/api/health", headers={"Accept-Encoding": "gzip"})
+        assert r_health.json()["status"] == "ok"
