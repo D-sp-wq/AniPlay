@@ -1,5 +1,8 @@
 <!-- 我的库海报墙：汇总正在追番与已下载的番剧，支持状态筛选、库内搜索、排序与一键检查新集 -->
 <script setup>
+// 名字给 App.vue 里的 KeepAlive 用（离开后保留页面）；打包后不会自动带上文件名，所以要写明
+defineOptions({ name: 'LibraryView' })
+
 import { computed, onActivated, onMounted, ref } from 'vue'
 
 import { checkAllSubscriptions, getLibrary } from '../api'

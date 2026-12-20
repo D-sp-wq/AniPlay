@@ -1,5 +1,8 @@
 <!-- 首页：本季每周新番日历，支持按星期切换、搜索筛选、按热度/评分排序，点卡片进入详情页 -->
 <script setup>
+// 名字给 App.vue 里的 KeepAlive 用（离开后保留页面）；打包后不会自动带上文件名，所以要写明
+defineOptions({ name: 'HomeView' })
+
 import { computed, onActivated, onMounted, ref } from 'vue'
 
 import { getCalendar } from '../api'

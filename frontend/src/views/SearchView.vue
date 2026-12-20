@@ -1,5 +1,8 @@
 <!-- 番剧搜索页：调用后端 Bangumi 搜索接口，支持分页加载与点击进入详情页 -->
 <script setup>
+// 名字给 App.vue 里的 KeepAlive 用（离开后保留页面）；打包后不会自动带上文件名，所以要写明
+defineOptions({ name: 'SearchView' })
+
 import { ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 
