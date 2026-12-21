@@ -9,6 +9,7 @@
 
 后端功能（浏览番剧 → 检索资源 → 一键下载 → 自动订阅 → 自动整理进 Jellyfin 媒体库）已全部做完，并经过两轮独立审查加固。前端打磨进行中：顶栏状态条、逛番提速（F0）、**选集下载改版（F0b）** 已完成；下一步见第 0 节"最新一轮"末尾。
 
+- 2026-12-21：详情页 Mikan 和动漫花园分开检索、先到先显示（Mikan 本身要 5～15 秒）；检索缓存改存数据库并"先给旧结果再后台更新"；已下载的集在检索失败时也显示格子。**Mac 上装的桌面版 `/Applications/AniPlay.app` 是 `codex/acceptance-31` 分支打的包**（自带旧界面，调用手机上不存在的 `/api/downloads/{id}/play-info`），所以改动在桌面版里都看不到；新包在 `desktop/release/mac-arm64/AniPlay.app`，替换要用户同意。手机 Wi-Fi 省电已临时关闭（重启恢复），开机脚本 `/data/adb/service.d/wifi-no-powersave.sh` 尚未安装。
 - 2026-12-20：界面提速（返回秒回原位、数据先显示后刷新、资源预检索、gzip 与长期缓存，见 `CHANGELOG.md`）连同上一轮的「我的库 / 活动页 / 搜索弹窗」已推送 `main`（用户同意）；前端已手动装到手机（旧前端备份 `/data/local/tmp/aniplay-frontend-backup-20261220.tar`）。手机实测：从详情页返回首页 50 毫秒内回到原滚动位置、不发请求；预检索过的番打开详情页资源 97 毫秒到。注意：这次之前入口页没有缓存头，浏览器可能还拿着旧的 `index.html`（测试时就遇到了），在地址后加 `?fresh=1` 或刷新几次即可；新后端已对入口页设 `no-cache`，以后不会再这样。
 - 2026-12-18 晚：所有工作已合并进 `main` 并推送 GitHub（用户明确同意）。homedroid 会在几分钟内从 `main` 自动重新部署，**部署后请在手机上确认**（见第 0 节）。
 - 后端测试：`305 passed`；前端 `npm run build` 通过。
@@ -120,7 +121,7 @@ APScheduler 定时 ──┘      ▼  │
   - `parser.py`：字幕组标题解析（`season_explicit` 区分"明确写了季度"）。
   - `sources/`：Mikan、DMHY；`net_safety.py`：SSRF 防护；`events.py`：活动记录；`backup.py`：数据库备份；`jellyfin.py`、`settings_store.py`、`auth.py`。
 - 数据库迁移 `migrations/001…006`：`005` 加整理清单与备注，`006` 加 `events` 表。迁移由 `database.py` 在单事务里执行，脚本里不能写 `BEGIN/COMMIT`。
-- 定时任务（`main.py`）：整理检查（默认 30 秒）、订阅轮询（默认 30 分钟，启动 1 分钟后先跑一次）、备份检查（每 6 小时看一眼，超 20 小时没备份才备份）、资源预检索（每 30 分钟，启动 3 分钟后先跑一次；`services/resource_warmup.py`，把开启中的订阅和最近 30 天下载过的番的检索结果放进详情页用的内存缓存）。都设了 `misfire_grace_time=None`（手机休眠醒来会补跑）。
+- 定时任务（`main.py`）：整理检查（默认 30 秒）、订阅轮询（默认 30 分钟，启动 1 分钟后先跑一次）、备份检查（每 6 小时看一眼，超 20 小时没备份才备份）、资源预检索（每 30 分钟，启动 3 分钟后先跑一次；`services/resource_warmup.py`，把开启中的订阅和最近 30 天下载过的番，按 Mikan、动漫花园分别查好放进缓存；缓存存在 `metadata_cache` 表，键 `resources:v1:{source}:{limit}:{keyword}`，几分钟内算新、一天内的旧结果先返回再后台更新）。都设了 `misfire_grace_time=None`（手机休眠醒来会补跑）。
 - 安全机制（都有测试）：
   - `/api` 的 Host 白名单（IP、`localhost`、无点内网名、`.local/.lan/.ts.net` 等；额外域名用 `ANIPLAY_ALLOWED_HOSTS`）。
   - 写请求的跨站拦截：`Origin` 必须同源或在 `ANIPLAY_CORS_ORIGINS` 白名单里，`Sec-Fetch-Site: cross-site` 也拒绝。

@@ -230,10 +230,11 @@ def test_warmup_prefetches_library_titles_for_detail_page(tmp_path, monkeypatch)
         calls_after_warmup = len(queries)
         assert calls_after_warmup == 4  # 两部番 × 两个资源站
 
-        # 详情页的检索参数（全部资源站、100 条）命中预检索的缓存，不再访问资源站
-        resp = client.get("/api/resources/search", params={"q": "葬送的芙莉莲", "source": "all", "limit": 100})
-        assert resp.status_code == 200
-        assert len(resp.json()["items"]) >= 1
+        # 详情页的检索参数（两个资源站分开查、各 50 条）命中预检索的缓存，不再访问资源站
+        for source in ("mikan", "dmhy"):
+            resp = client.get("/api/resources/search", params={"q": "葬送的芙莉莲", "source": source, "limit": 50})
+            assert resp.status_code == 200
+            assert len(resp.json()["items"]) == 1
         assert len(queries) == calls_after_warmup
 
 
@@ -264,3 +265,104 @@ def test_warmup_survives_source_errors(tmp_path, monkeypatch):
         client.portal.call(resource_warmup.warmup_job, app)  # 不抛异常
         assert not getattr(app.state, "resource_search_cache", {})  # 出错的结果不缓存
         assert client.get("/api/health").status_code == 200
+
+
+def test_resources_search_cache_survives_restart(tmp_path, monkeypatch):
+    """检索结果存在数据库里：后端重启后，同一部番直接用存下的结果。"""
+    calls = {"n": 0}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls["n"] += 1
+        return httpx.Response(200, text=DMHY_RSS)
+
+    monkeypatch.setattr(
+        main_module,
+        "create_http_client",
+        lambda settings: httpx.AsyncClient(transport=httpx.MockTransport(handler)),
+    )
+    params = {"q": "芙莉莲", "source": "dmhy", "limit": 50}
+    with TestClient(main_module.create_app(Settings(data_dir=tmp_path))) as client:
+        first = client.get("/api/resources/search", params=params).json()
+    with TestClient(main_module.create_app(Settings(data_dir=tmp_path))) as client:
+        again = client.get("/api/resources/search", params=params).json()
+    assert calls["n"] == 1
+    assert again == first
+
+
+def test_resources_search_serves_stale_then_refreshes_in_background(tmp_path, monkeypatch):
+    """一天内的旧结果先返回（不用等资源站），同时后台更新，下次打开就是新的。"""
+    import sqlite3
+
+    rss = {"text": DMHY_RSS}
+    calls = {"n": 0}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls["n"] += 1
+        return httpx.Response(200, text=rss["text"])
+
+    monkeypatch.setattr(
+        main_module,
+        "create_http_client",
+        lambda settings: httpx.AsyncClient(transport=httpx.MockTransport(handler)),
+    )
+    params = {"q": "芙莉莲", "source": "dmhy", "limit": 50}
+    app = main_module.create_app(Settings(data_dir=tmp_path))
+    with TestClient(app) as client:
+        client.get("/api/resources/search", params=params)
+        # 让存下的结果变"旧"：1 小时前查的，已过了新鲜期，但还在一天之内
+        db = sqlite3.connect(app.state.settings.db_path)
+        db.execute(
+            "UPDATE metadata_cache SET fetched_at = datetime('now', '-1 hour') || '+00:00', "
+            "expires_at = datetime('now', '-55 minutes') || '+00:00' WHERE cache_key LIKE 'resources:%'"
+        )
+        db.commit()
+        db.close()
+        app.state.resource_search_cache.clear()
+        rss["text"] = DMHY_RSS.replace("- 28", "- 29")
+
+        stale = client.get("/api/resources/search", params=params).json()
+        assert "- 28" in stale["items"][0]["title"]  # 先拿到旧结果
+
+        # 后台更新跑完后，再打开就是新结果
+        client.portal.call(_wait_background_refresh, app)
+        fresh = client.get("/api/resources/search", params=params).json()
+        assert "- 29" in fresh["items"][0]["title"]
+        assert calls["n"] == 2
+
+
+async def _wait_background_refresh(app):
+    import asyncio
+
+    tasks = list(getattr(app.state, "resource_refresh_tasks", set()))
+    if tasks:
+        await asyncio.gather(*tasks)
+
+
+def test_resources_search_too_old_cache_is_fetched_again(tmp_path, monkeypatch):
+    import sqlite3
+
+    calls = {"n": 0}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls["n"] += 1
+        return httpx.Response(200, text=DMHY_RSS)
+
+    monkeypatch.setattr(
+        main_module,
+        "create_http_client",
+        lambda settings: httpx.AsyncClient(transport=httpx.MockTransport(handler)),
+    )
+    params = {"q": "芙莉莲", "source": "dmhy", "limit": 50}
+    app = main_module.create_app(Settings(data_dir=tmp_path))
+    with TestClient(app) as client:
+        client.get("/api/resources/search", params=params)
+        db = sqlite3.connect(app.state.settings.db_path)
+        db.execute(
+            "UPDATE metadata_cache SET fetched_at = datetime('now', '-2 days') || '+00:00', "
+            "expires_at = datetime('now', '-2 days') || '+00:00' WHERE cache_key LIKE 'resources:%'"
+        )
+        db.commit()
+        db.close()
+        app.state.resource_search_cache.clear()
+        client.get("/api/resources/search", params=params)
+        assert calls["n"] == 2  # 超过一天的旧结果不用，现查

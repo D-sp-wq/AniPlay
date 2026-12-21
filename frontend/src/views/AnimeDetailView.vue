@@ -13,9 +13,14 @@ import {
   searchResources,
 } from '../api'
 import { isOlderThan, peek, remember } from '../utils/memo'
+import { SOURCE_LABELS, mergeResourceLists } from '../utils/resources'
 
 // 资源检索结果在这次打开网页期间记 5 分钟（和后端的缓存一样长），来回切换番剧时直接显示
 const RESOURCE_MEMO_MS = 5 * 60 * 1000
+// "全部资源站"时把两个站分开查：动漫花园 1 秒左右就回来，Mikan 常要 5～15 秒，
+// 先回来的先显示集数，慢的回来后再补进去。Mikan 排在前面（合并去重时优先留 Mikan 的那条）。
+const RESOURCE_SOURCES = ['mikan', 'dmhy']
+const PER_SOURCE_LIMIT = 50 // 和后端预检索的参数一致，才能用上它提前查好的结果
 
 const route = useRoute()
 const router = useRouter()
@@ -79,6 +84,7 @@ const resourceLoading = ref(false)
 const resourceError = ref('')
 const resourceWarnings = ref([])
 const resources = ref([])
+const pendingSources = ref([]) // 还在查的资源站（已经有结果显示时，提示"正在从 Mikan 补充…"）
 
 async function loadSubscriptionState(bangumiId) {
   try {
@@ -103,21 +109,48 @@ async function runResourceSearch({ refresh = false } = {}) {
     resourceWarnings.value = cached.value.warnings || []
     resourceError.value = ''
     resourceLoading.value = false
+    pendingSources.value = []
     return
   }
+  const sources = resourceSource.value === 'all' ? RESOURCE_SOURCES : [resourceSource.value]
+  const found = {} // 资源站 → 查到的资源
+  const warnings = []
+  const failures = []
+  resources.value = []
   resourceLoading.value = true
   resourceError.value = ''
   resourceWarnings.value = []
-  try {
-    const res = await searchResources(q, { source: resourceSource.value, limit: 100, refresh })
-    if (seq !== resourceSearchSeq) return
-    remember(memoKey, { items: res.items, warnings: res.warnings || [] })
-    resources.value = res.items
-    resourceWarnings.value = res.warnings || []
-  } catch (e) {
-    if (seq === resourceSearchSeq) resourceError.value = e.message
-  } finally {
-    if (seq === resourceSearchSeq) resourceLoading.value = false
+  pendingSources.value = [...sources]
+
+  await Promise.all(
+    sources.map(async (source) => {
+      try {
+        const res = await searchResources(q, { source, limit: PER_SOURCE_LIMIT, refresh })
+        if (seq !== resourceSearchSeq) return
+        found[source] = res.items
+        warnings.push(...(res.warnings || []))
+      } catch (e) {
+        if (seq === resourceSearchSeq) failures.push(`${SOURCE_LABELS[source] || source}：${e.message}`)
+      } finally {
+        if (seq === resourceSearchSeq) {
+          // 每个站回来就把目前已有的结果合起来显示，不等别的站
+          pendingSources.value = pendingSources.value.filter((s) => s !== source)
+          resources.value = mergeResourceLists(sources.map((s) => found[s]))
+          resourceWarnings.value = [...warnings, ...failures]
+        }
+      }
+    }),
+  )
+  if (seq !== resourceSearchSeq) return
+  resourceLoading.value = false
+  if (failures.length === sources.length) {
+    // 所有站都失败才算出错；只有一个站失败时，上面的提示条会说明结果可能不全
+    resourceError.value = failures.join('；')
+    resourceWarnings.value = warnings
+    return
+  }
+  if (!failures.length && !warnings.length) {
+    remember(memoKey, { items: resources.value, warnings: [] })
   }
 }
 
@@ -162,6 +195,7 @@ async function loadDetail(id, { refresh = false } = {}) {
     resourceWarnings.value = []
     resourceSearchSeq++ // 上一部番还没回来的检索结果作废
     resourceLoading.value = false
+    pendingSources.value = []
     subMessage.value = ''
     showRules.value = false
     // 订阅状态只需要番剧编号，不用等番剧信息
@@ -582,6 +616,14 @@ watch(
         >
           部分资源站没连上，结果可能不全：{{ resourceWarnings.join('；') }}
         </div>
+
+        <p
+          v-if="pendingSources.length && resources.length"
+          class="flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400"
+        >
+          <span class="inline-block size-3 animate-spin rounded-full border-2 border-slate-300 border-t-indigo-500" />
+          正在从 {{ pendingSources.map((s) => SOURCE_LABELS[s] || s).join('、') }} 补充更多资源…
+        </p>
 
         <EpisodePicker
           :key="detail.id"

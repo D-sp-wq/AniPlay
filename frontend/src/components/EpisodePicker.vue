@@ -112,7 +112,12 @@ function stateOf(ep) {
   return grouped.value.byEpisode.has(ep) ? 'ready' : 'none'
 }
 
-const episodeCount = computed(() => Math.min(Math.max(props.totalEpisodes || 0, grouped.value.latest), 200))
+// 下载过的最大集数：资源检索失败或查不到时，已下载的集也要有格子（才能播放）
+const maxTaskEpisode = computed(() => Math.max(0, ...taskByEpisode.value.keys()))
+
+const episodeCount = computed(() =>
+  Math.min(Math.max(props.totalEpisodes || 0, grouped.value.latest, maxTaskEpisode.value), 200),
+)
 
 const tiles = computed(() =>
   Array.from({ length: episodeCount.value }, (_, i) => {
@@ -139,9 +144,9 @@ const showOthers = ref(false)
 const showRaw = ref(false)
 const userPicked = ref(false) // 用户自己点过某一集后，就不再自动跳到最新一集
 
-// 默认选中最新的一集；资源是后来才加载完的，所以要跟着更新
+// 默认选中最新的一集（没有资源时选下载过的最新一集）；资源是后来才加载完的，所以要跟着更新
 watch(
-  () => grouped.value.latest,
+  () => grouped.value.latest || maxTaskEpisode.value,
   (latest) => {
     if (!userPicked.value) selectedEp.value = latest || null
   },
@@ -330,23 +335,25 @@ function chipClass(on) {
     </div>
     <p v-if="prefError" class="text-xs text-rose-600 dark:text-rose-400">{{ prefError }}</p>
 
-    <!-- 集数格子 -->
-    <div v-if="loading && !resources.length" class="grid grid-cols-[repeat(auto-fill,minmax(4.5rem,1fr))] gap-2.5">
-      <div v-for="n in 12" :key="n" class="h-[4.5rem] animate-pulse rounded-xl bg-slate-100 dark:bg-slate-800/70" />
-    </div>
+    <!-- 资源站出错：只是提示，已下载的集照样显示格子、照样能播放 -->
     <div
-      v-else-if="error"
+      v-if="error"
       class="rounded-xl border border-rose-200 bg-rose-50 p-4 text-sm text-rose-700 dark:border-rose-900/60 dark:bg-rose-950/40 dark:text-rose-300"
     >
-      资源站暂时连不上：{{ error }}。可以稍后在下方"换个关键词搜索"里重试。
+      资源站暂时连不上：{{ error }}。可以稍后在下方"换个关键词搜索"里重试。<template v-if="tiles.length">已下载的集照样可以播放。</template>
+    </div>
+
+    <!-- 集数格子 -->
+    <div v-if="loading && !resources.length && !tasks.length" class="grid grid-cols-[repeat(auto-fill,minmax(4.5rem,1fr))] gap-2.5">
+      <div v-for="n in 12" :key="n" class="h-[4.5rem] animate-pulse rounded-xl bg-slate-100 dark:bg-slate-800/70" />
     </div>
     <p
-      v-else-if="!tiles.length"
+      v-else-if="!tiles.length && !error"
       class="rounded-xl border border-dashed border-slate-300 p-6 text-center text-sm text-slate-500 dark:border-slate-700 dark:text-slate-400"
     >
       还没有找到这部番的资源。可能还没开播，或者资源站用的是别的名字，可以在下方换个关键词试试。
     </p>
-    <template v-else>
+    <template v-else-if="tiles.length">
       <div class="grid grid-cols-[repeat(auto-fill,minmax(4.5rem,1fr))] gap-2.5">
         <button
           v-for="t in tiles"
