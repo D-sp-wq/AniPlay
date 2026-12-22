@@ -99,6 +99,24 @@ def _subgroup_tokens(subgroup: str) -> set[str]:
     return tokens
 
 
+def default_subgroup_rank(subgroup: str | None) -> int:
+    """未手动限定字幕组时的默认优先顺序（越小越优先，未命中返回 5）。"""
+    if not subgroup:
+        return 5
+    lowered = subgroup.strip().lower()
+    if "lolihouse" in lowered:
+        return 0
+    if "桜都" in lowered or "樱都" in lowered or "sakurato" in lowered:
+        return 1
+    if "ani" in _subgroup_tokens(subgroup):
+        return 2
+    if "喵萌奶茶屋" in lowered or "喵萌" in lowered or "nekomoe" in lowered:
+        return 3
+    if "北宇治" in lowered or "kitauji" in lowered:
+        return 4
+    return 5
+
+
 def subgroup_rank(subgroup: str | None, wanted: list[str]) -> int | None:
     """字幕组在偏好列表里排第几（0 最优先）；不在列表里返回 None。"""
     if not subgroup:
@@ -121,6 +139,8 @@ def reject_reason(item: ResourceItem, rules: Rules) -> str | None:
     if parsed.season_explicit:
         if parsed.season != rules.season:
             return f"季度不符（资源是第 {parsed.season} 季）"
+    elif rules.season > 1 and int(episode_number(parsed.episode) or 0) <= rules.episode_offset:
+        return "未标季度且编号不超过前作，不能确认是本季资源"
     elif rules.season > 1 and rules.episode_offset <= 0:
         # 没写季度：订阅第 1 季时当作第 1 季；订阅后面的季度时，只有设了“集数偏移”（说明字幕组是连续编号）才认
         return f"没标明第几季，无法确认是第 {rules.season} 季（字幕组如果是连续编号，请设置集数偏移）"
@@ -146,12 +166,16 @@ def filter_items(items: list[ResourceItem], rules: Rules) -> list[ResourceItem]:
 
 
 def _preference(item: ResourceItem, index: int, rules: Rules) -> tuple[int, int, int]:
-    group = subgroup_rank(item.parsed.subgroup, rules.subgroups) if rules.subgroups else 0
+    if rules.subgroups:
+        group = subgroup_rank(item.parsed.subgroup, rules.subgroups)
+        group_score = group if group is not None else len(rules.subgroups)
+    else:
+        group_score = default_subgroup_rank(item.parsed.subgroup)
     res = 0
     if rules.resolutions and item.parsed.resolution:
         wanted = normalize_resolution(item.parsed.resolution)
         res = rules.resolutions.index(wanted) if wanted in rules.resolutions else len(rules.resolutions)
-    return (group if group is not None else len(rules.subgroups), res, index)
+    return (group_score, res, index)
 
 
 @dataclass
@@ -169,6 +193,7 @@ def select_items(
     seen_episodes: set[str],
     first_run: bool,
     max_downloads: int = 3,
+    start_episode: int = 0,
 ) -> Selection:
     """从已通过规则的资源里，挑出这次要下载的。
 
@@ -182,7 +207,7 @@ def select_items(
         if resource_key(item) in seen_resources:
             continue
         key = rules.episode_of(item)
-        if key is None or key in seen_episodes:
+        if key is None or key in seen_episodes or int(key) < start_episode:
             continue
         rank = _preference(item, index, rules)
         current = best.get(key)
@@ -196,8 +221,10 @@ def select_items(
     selection = Selection()
     if first_run:
         if ordered:
-            selection.to_download = [ordered[-1]]
-            selection.to_baseline = ordered[:-1]
+            latest = max(int(rules.episode_of(i) or 0) for i in candidates)
+            if int(rules.episode_of(ordered[-1]) or 0) == latest:
+                selection.to_download = [ordered.pop()]
+            selection.to_baseline = ordered
     else:
         selection.to_download = ordered[:max_downloads]
         selection.deferred = max(0, len(ordered) - max_downloads)

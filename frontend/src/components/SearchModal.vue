@@ -1,5 +1,7 @@
 <!-- Spotlight 全局搜番弹窗：支持 ⌘K / '/' 唤起、300ms 防抖、最近搜索记录与分页加载 -->
 <script setup>
+import { preferenceStore } from '../utils/storage.js'
+
 import { nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 
@@ -35,7 +37,7 @@ let requestSeq = 0
 
 function loadRecentSearches() {
   try {
-    const raw = localStorage.getItem(RECENT_KEY)
+    const raw = preferenceStore.getItem(RECENT_KEY)
     const parsed = raw ? JSON.parse(raw) : []
     return Array.isArray(parsed) ? parsed.filter((item) => typeof item === 'string' && item.trim()) : []
   } catch {
@@ -49,7 +51,7 @@ function saveRecentSearch(term) {
   const next = [clean, ...recentSearches.value.filter((item) => item !== clean)].slice(0, MAX_RECENT)
   recentSearches.value = next
   try {
-    localStorage.setItem(RECENT_KEY, JSON.stringify(next))
+    preferenceStore.setItem(RECENT_KEY, JSON.stringify(next))
   } catch {
     // 忽略无痕模式或存储受限
   }
@@ -58,7 +60,7 @@ function saveRecentSearch(term) {
 function clearRecentSearches() {
   recentSearches.value = []
   try {
-    localStorage.removeItem(RECENT_KEY)
+    preferenceStore.removeItem(RECENT_KEY)
   } catch {
     // 忽略存储错误
   }

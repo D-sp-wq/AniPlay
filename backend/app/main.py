@@ -8,6 +8,7 @@
 import asyncio
 import ipaddress
 import logging
+import re
 import sys
 from logging.handlers import RotatingFileHandler
 from collections.abc import AsyncIterator
@@ -40,7 +41,6 @@ from app.routers import (
     events as events_router,
     health,
     jellyfin as jellyfin_router,
-    media as media_router,
     resources,
     settings as settings_router,
     subscriptions,
@@ -59,6 +59,7 @@ logger = logging.getLogger("aniplay")
 _PUBLIC_API_PATHS = frozenset(
     {"/api/health", "/api/auth/status", "/api/auth/setup", "/api/auth/skip", "/api/auth/login"}
 )
+_STREAM_PATH_RE = re.compile(r"^/api/downloads/(\d+)/stream$")
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -174,6 +175,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 status_code=401,
                 content={"detail": "请先设置访问口令", "code": "setup_required"},
             )
+        if request.method == "GET":
+            stream_match = _STREAM_PATH_RE.match(path)
+            if stream_match:
+                play_token = request.query_params.get("play_token")
+                if play_token and auth.verify_play_token(int(stream_match.group(1)), play_token):
+                    return await call_next(request)
         if not auth.check_token(extract_bearer_token(request)):
             return JSONResponse(
                 status_code=401,
@@ -270,7 +277,6 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(settings_router.router)
     app.include_router(jellyfin_router.router)
     app.include_router(events_router.router)
-    app.include_router(media_router.router)
     _mount_frontend(app, settings)
     return app
 
@@ -310,7 +316,7 @@ class _GZipExceptMedia(GZipMiddleware):
     """压缩网页和接口响应，但不碰视频：视频本来就压缩过，再压只会拖慢手机，还会让播放器没法拖动进度条。"""
 
     async def __call__(self, scope, receive, send) -> None:
-        if scope["type"] == "http" and scope["path"].startswith(media_router.STREAM_PREFIX):
+        if scope["type"] == "http" and _STREAM_PATH_RE.match(scope["path"]):
             await self.app(scope, receive, send)
             return
         await super().__call__(scope, receive, send)

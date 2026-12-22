@@ -274,3 +274,24 @@ def test_ssrf_guard_blocks_unicode_dots_and_malformed_hosts(url):
 
     with pytest.raises(UnsafeUrl):
         ensure_public_http_url(url)
+
+
+async def test_file_list_ignores_deselected_and_rejects_partial_data():
+    from app.services.downloaders.qbittorrent import SubmissionUncertain
+
+    files = [{"name":"X.mkv", "priority":1, "progress":1}, {"name":"extra", "priority":0, "progress":0}]
+
+    def handler(request):
+        if request.url.path.endswith("/login"):
+            return httpx.Response(200, text="Ok.")
+        if request.url.path.endswith("/add"):
+            raise httpx.ReadTimeout("no reply")
+        return httpx.Response(200, json=files)
+
+    qb = QBittorrentDownloader(base_url="http://localhost", password="test", transport=httpx.MockTransport(handler))
+    assert await qb.list_files("a") == ["X.mkv"]
+    files.append({"priority":1})
+    with pytest.raises(DownloaderError):
+        await qb.list_files("a")
+    with pytest.raises(SubmissionUncertain):
+        await qb.add_torrent("magnet:?xt=urn:btih:" + "1"*40)

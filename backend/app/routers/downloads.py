@@ -1,11 +1,15 @@
 """下载任务管理接口：推送至 qBittorrent、info_hash 去重、进度查询与任务控制。"""
 
-from datetime import datetime, timedelta, timezone
+from urllib.parse import urlencode
 
 from fastapi import APIRouter, HTTPException, Path, Query, Request
+from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
+from app.services.subscription_rules import episode_key
+from app.services.parser import parse_title
 from app.services.events import record_event
+from app.services.media_stream import VIDEO_MEDIA_TYPES, resolve_task_video
 from app.timeutil import iso_utc
 from app.database import connect
 from app.services import download_service
@@ -62,6 +66,7 @@ class DownloadTaskItem(BaseModel):
 
 class DownloadListResponse(BaseModel):
     items: list[DownloadTaskItem]
+    has_more: bool
     qb_connected: bool
     qb_error: str | None = None
 
@@ -69,6 +74,8 @@ class DownloadListResponse(BaseModel):
 @router.get("", response_model=DownloadListResponse, summary="获取下载任务列表")
 async def list_downloads(
     request: Request,
+    attention: bool = Query(False),
+    offset: int = Query(0, ge=0),
     limit: int = Query(300, ge=1, le=1000, description="最多返回多少条（新的在前）"),
 ) -> DownloadListResponse:
     db = await connect(request.app.state.settings.db_path)
@@ -79,12 +86,13 @@ async def list_downloads(
             SELECT id, subscription_id, bangumi_id, raw_title, episode, magnet_or_torrent,
                    info_hash, downloader, external_gid, status, progress, size_bytes,
                    file_path, error_message, created_at,
-                   show_title, season, organize_status, organize_error, organized_path, organize_note
+                   show_title, season, organize_status, organize_error, organized_path, organize_note, organize_plan
             FROM download_tasks
+            WHERE (? = 0 OR status = 'failed' OR organize_status = 'failed')
             ORDER BY id DESC
-            LIMIT ?
+            LIMIT ? OFFSET ?
             """,
-            (limit,),
+            (int(attention), limit + 1, offset),
         ) as cursor:
             rows = await cursor.fetchall()
     finally:
@@ -101,14 +109,15 @@ async def list_downloads(
         qb_error = str(exc)
 
     items: list[DownloadTaskItem] = []
-    for row in rows:
+    for row in rows[:limit]:
         info_hash = (row["info_hash"] or "").lower() or None
-        live = qb_map.get(info_hash) if info_hash else None
+        live = qb_map.get(info_hash) if info_hash and row["organize_status"] != "done" else None
         status = download_service.map_qb_state(live.state, live.progress) if live else str(row["status"])
         error_message = row["error_message"]
         if live is not None and status == "failed" and not error_message:
             error_message = f"qBittorrent 报告出错（状态：{live.state}）。常见原因：下载目录不可写、磁盘已满或文件被移走"
-        if live is None and qb_connected and status == "downloading" and download_service.is_stale(row["created_at"]):
+        if (live is None and qb_connected and status == "downloading"
+                and not row["organize_plan"] and download_service.is_stale(row["created_at"])):
             # qBittorrent 里根本没有这个任务（添加时静默失败），不要永远显示“下载中 0%”
             status = "failed"
             error_message = error_message or download_service.STALE_MESSAGE
@@ -143,7 +152,7 @@ async def list_downloads(
             )
         )
 
-    return DownloadListResponse(items=items, qb_connected=qb_connected, qb_error=qb_error)
+    return DownloadListResponse(items=items, has_more=len(rows) > limit, qb_connected=qb_connected, qb_error=qb_error)
 
 
 @router.post("", response_model=DownloadTaskItem, status_code=201, summary="推送一键下载任务")
@@ -151,6 +160,19 @@ async def create_download(request: Request, body: CreateDownloadRequest) -> Down
     db = await connect(request.app.state.settings.db_path)
     try:
         app_settings = await read_app_settings(db)
+        if body.subscription_id is not None:
+            async with db.execute("SELECT * FROM subscriptions WHERE id=?", (body.subscription_id,)) as cur:
+                sub = await cur.fetchone()
+            if not sub or body.bangumi_id not in (None, sub["bangumi_id"]):
+                raise HTTPException(409, "订阅与当前番剧不匹配，请刷新")
+            parsed = parse_title(body.raw_title)
+            if parsed.season_explicit and parsed.season != sub["season"]:
+                raise HTTPException(422, "该资源不属于订阅季度")
+            body.bangumi_id = sub["bangumi_id"]
+            body.season = sub["season"]
+            number = episode_key(body.episode, sub["episode_offset"])
+            if number:
+                body.episode = f"{int(number):02d}"
         try:
             task_id = await push_download(
                 db,
@@ -179,7 +201,7 @@ async def create_download(request: Request, body: CreateDownloadRequest) -> Down
             SELECT id, subscription_id, bangumi_id, raw_title, episode, magnet_or_torrent,
                    info_hash, downloader, external_gid, status, progress, size_bytes,
                    file_path, error_message, created_at,
-                   show_title, season, organize_status, organize_error, organized_path, organize_note
+                   show_title, season, organize_status, organize_error, organized_path, organize_note, organize_plan
             FROM download_tasks WHERE id = ?
             """,
             (task_id,),
@@ -214,13 +236,13 @@ async def create_download(request: Request, body: CreateDownloadRequest) -> Down
         organize_status=str(row["organize_status"]),
         organize_error=row["organize_error"],
         organized_path=row["organized_path"],
-                organize_note=row["organize_note"],
+        organize_note=row["organize_note"],
     )
 
 
 async def _get_task_or_404(db, task_id: int):
     async with db.execute(
-        "SELECT id, info_hash, external_gid FROM download_tasks WHERE id = ?", (task_id,)
+        "SELECT id, info_hash, external_gid, organize_status, qb_added_on FROM download_tasks WHERE id = ?", (task_id,)
     ) as cursor:
         row = await cursor.fetchone()
     if row is None:
@@ -233,6 +255,8 @@ async def pause_download(request: Request, task_id: int = Path(..., ge=1)) -> di
     db = await connect(request.app.state.settings.db_path)
     try:
         row = await _get_task_or_404(db, task_id)
+        if row["organize_status"] == "done":
+            raise HTTPException(409, "已整理的历史任务无法控制下载器")
         target_hash = row["external_gid"] or row["info_hash"]
         if target_hash:
             app_settings = await read_app_settings(db)
@@ -255,6 +279,8 @@ async def resume_download(request: Request, task_id: int = Path(..., ge=1)) -> d
     db = await connect(request.app.state.settings.db_path)
     try:
         row = await _get_task_or_404(db, task_id)
+        if row["organize_status"] == "done":
+            raise HTTPException(409, "已整理的历史任务无法控制下载器")
         target_hash = row["external_gid"] or row["info_hash"]
         if target_hash:
             app_settings = await read_app_settings(db)
@@ -279,6 +305,11 @@ async def delete_download(
     delete_files: bool = Query(False, description="是否同时删除本地已下载文件"),
     force: bool = Query(False, description="qBittorrent 连不上时，只删除 AniPlay 里的记录"),
 ) -> dict[str, str]:
+    async with request.app.state.organize_lock:
+        return await _delete_locked(request, task_id, delete_files, force)
+
+
+async def _delete_locked(request: Request, task_id: int, delete_files: bool, force: bool) -> dict[str, str]:
     db = await connect(request.app.state.settings.db_path)
     try:
         row = await _get_task_or_404(db, task_id)
@@ -291,11 +322,18 @@ async def delete_download(
                 "如果文件已经不在了，可以强制删除这条记录",
             )
         target_hash = row["external_gid"] or row["info_hash"]
-        if target_hash:
-            app_settings = await read_app_settings(db)
+        history = row["organize_status"] == "done"
+        if delete_files and (history or force or not target_hash):
+            raise HTTPException(status_code=409, detail="只能删除记录，不能从历史任务删除文件")
+        if target_hash and not history and not force:
+            qb = download_service.build_qb(await read_app_settings(db))
             try:
-                # qBittorrent 里没有这个种子时也算成功（只是记录要清掉）
-                await download_service.build_qb(app_settings).delete(str(target_hash), delete_files=delete_files)
+                if delete_files:
+                    live = next((t for t in await qb.list_torrents() if t.gid == target_hash), None)
+                    if (not live or live.category != "aniplay" or not live.added_on
+                            or live.added_on != row["qb_added_on"]):
+                        raise HTTPException(status_code=409, detail="无法确认下载归属，请等待进度同步，或在 qBittorrent 核对文件")
+                await qb.delete(str(target_hash), delete_files=delete_files)
             except DownloaderError as exc:
                 if not force:
                     # 不能一声不吭地把记录删掉：qBittorrent 里的种子还在，会变成没人管的孤儿
@@ -308,6 +346,69 @@ async def delete_download(
     finally:
         await db.close()
     return {"status": "deleted"}
+
+
+class PlayInfoResponse(BaseModel):
+    task_id: int
+    filename: str
+    stream_path: str
+
+
+async def _get_playable_video(request: Request, task_id: int, episode: int | None):
+    db = await connect(request.app.state.settings.db_path)
+    try:
+        app_settings = await read_app_settings(db)
+        async with db.execute(
+            """
+            SELECT id, raw_title, episode, file_path, organized_path, status
+            FROM download_tasks
+            WHERE id = ?
+            """,
+            (task_id,),
+        ) as cursor:
+            row = await cursor.fetchone()
+        async with db.execute(
+            "SELECT episode, path FROM organized_videos WHERE task_id=? ORDER BY episode", (task_id,)
+        ) as cur:
+            videos = await cur.fetchall()
+    finally:
+        await db.close()
+    if row is None:
+        raise HTTPException(status_code=404, detail="下载任务不存在")
+    if videos:
+        match = next((v for v in videos if episode is None or int(v["episode"]) == episode), None)
+        if match is None:
+            raise HTTPException(404, "此任务没有对应剧集")
+        row = {"organized_path": match["path"], "episode": match["episode"]}
+    elif episode is not None and episode_key(row["episode"]) != str(episode):
+        raise HTTPException(404, "此任务没有对应剧集")
+    video_path = resolve_task_video(row, app_settings)
+    if video_path is None:
+        raise HTTPException(status_code=404, detail="找不到可播放的视频文件，可能还没下完或已被移走")
+    return video_path
+
+
+@router.get("/{task_id}/play-info", response_model=PlayInfoResponse, summary="获取外部播放器直连地址")
+async def play_info(request: Request, task_id: int = Path(..., ge=1), episode: int | None = None) -> PlayInfoResponse:
+    video_path = await _get_playable_video(request, task_id, episode)
+    token = request.app.state.auth.issue_play_token(task_id)
+    stream_path = f"/api/downloads/{task_id}/stream"
+    params = {"play_token": token} if token else {}
+    if episode is not None:
+        params["episode"] = str(episode)
+    if params:
+        stream_path += "?" + urlencode(params)
+    return PlayInfoResponse(task_id=task_id, filename=video_path.name, stream_path=stream_path)
+
+
+@router.get("/{task_id}/stream", summary="原画视频流（支持 HTTP Range 拖动）")
+async def stream_download(request: Request, task_id: int = Path(..., ge=1), episode: int | None = None) -> FileResponse:
+    video_path = await _get_playable_video(request, task_id, episode)
+    return FileResponse(
+        path=video_path,
+        media_type=VIDEO_MEDIA_TYPES.get(video_path.suffix.lower(), "application/octet-stream"),
+        filename=video_path.name,
+    )
 
 
 class OrganizeResponse(BaseModel):

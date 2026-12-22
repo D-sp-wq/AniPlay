@@ -131,7 +131,7 @@ export const issues = computed(() => {
       id: 'attention',
       level: 'warn',
       text: `有 ${s.needs_attention} 个下载或整理没成功，需要你看一下`,
-      to: '/downloads',
+      to: '/downloads?attention=1',
       action: '去处理',
     })
   }

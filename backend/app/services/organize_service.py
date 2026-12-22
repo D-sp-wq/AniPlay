@@ -76,7 +76,7 @@ async def _organize_task_locked(app: Any, task_id: int) -> OrganizeOutcome:
         async with db.execute(
             """
             SELECT t.id, t.raw_title, t.episode, t.info_hash, t.external_gid, t.status,
-                   t.file_path, t.show_title, t.season, t.organize_status, t.organize_plan,
+                   t.file_path, t.show_title, t.season, t.organize_status, t.organize_plan, t.qb_added_on,
                    s.title AS sub_title, s.season AS sub_season
             FROM download_tasks t
             LEFT JOIN subscriptions s ON s.id = t.subscription_id
@@ -100,7 +100,7 @@ async def _organize_task_locked(app: Any, task_id: int) -> OrganizeOutcome:
             try:
                 journal = Plan.from_json(row["organize_plan"])
             except (ValueError, KeyError, TypeError):
-                journal = None
+                return await _fail(db, task_id, "整理清单损坏，请手动核对文件")
 
         # 1. 向 qBittorrent 确认下载状态
         live: TorrentStatus | None = None
@@ -112,9 +112,11 @@ async def _organize_task_locked(app: Any, task_id: int) -> OrganizeOutcome:
             qb_error = str(exc)
 
         if live is not None:
+            if row["qb_added_on"] and row["qb_added_on"] != live.added_on:
+                return await _fail(db, task_id, "下载器中的任务已被重新添加，请手动核对")
             if not is_download_finished(live):
                 return OrganizeOutcome("not_ready", "下载还没有完成，完成后会自动整理")
-            source_text = _source_of(live) or (row["file_path"] or "")
+            source_text = _source_of(live)
         elif journal is not None:
             if qb_error is not None:
                 # 清单说种子已经停止做种了，但连不上 qB 没法确认，宁可等一等也不搬文件
@@ -138,6 +140,15 @@ async def _organize_task_locked(app: Any, task_id: int) -> OrganizeOutcome:
             or parsed.title
         )
         season = int(row["season"] or row["sub_season"] or parsed.season or 1)
+        task_episode = row["episode"]
+        if task_episode in ("后篇", "後篇", "下集"):
+            async with db.execute(
+                """SELECT 1 FROM download_tasks WHERE show_title=? AND COALESCE(season,1)=?
+                   AND (episode IN ('中篇','中集') OR raw_title LIKE '%中篇%' OR raw_title LIKE '%中集%')""",
+                (show_title, season),
+            ) as cur:
+                if await cur.fetchone():
+                    task_episode = "03"
         source = Path(source_text) if source_text else Path()
         media_dir = Path(app_settings.media_dir)
         download_dir = Path(app_settings.download_dir)
@@ -153,16 +164,25 @@ async def _organize_task_locked(app: Any, task_id: int) -> OrganizeOutcome:
         try:
             # 2. 先生成计划：不合格就在这里停下，种子和文件都原封不动
             if journal is not None:
+                if not journal.moves or any(not move.digest for move in journal.moves):
+                    return await _fail(db, task_id, "旧整理清单缺少校验值，请手动核对文件")
                 plan = journal
             else:
                 only_files: list[Path] | None = None
-                if live is not None:
+                if not source_text or live is None:
+                    return await _fail(db, task_id, "无法核实文件归属，已停止整理")
+                if not source.is_file():
                     try:
                         names = await qb.list_files(live.gid)
-                        base = Path(live.save_path) if live.save_path else source.parent
-                        only_files = [base / name for name in names] or None
-                    except DownloaderError:
-                        only_files = None  # 查不到就退回扫描目录（下载目录本身会被拒绝）
+                    except DownloaderError as exc:
+                        return await _fail(db, task_id, f"查询文件清单失败，请重试：{exc}", finished=True)
+                    base = Path(live.save_path) if live.save_path else source.parent
+                    only_files = [base / name for name in names]
+                    if not only_files or any(
+                        not path.resolve().is_relative_to(source.resolve()) or path.is_symlink()
+                        for path in only_files
+                    ):
+                        return await _fail(db, task_id, "文件清单为空或路径不属于此任务", finished=True)
                 try:
                     plan = await asyncio.to_thread(
                         build_plan,
@@ -170,7 +190,7 @@ async def _organize_task_locked(app: Any, task_id: int) -> OrganizeOutcome:
                         media_dir,
                         show_title,
                         season,
-                        row["episode"],
+                        task_episode,
                         app_settings.rename_template,
                         only_files,
                         download_dir,
@@ -220,6 +240,11 @@ async def _organize_task_locked(app: Any, task_id: int) -> OrganizeOutcome:
         )
         if jellyfin_error:
             notes.append(f"通知 Jellyfin 刷新失败：{jellyfin_error}（可以在设置页点“立即扫描媒体库”）")
+        await db.executemany(
+            "INSERT INTO organized_videos(task_id,episode,path) VALUES (?,?,?)",
+            [(task_id, f"{move.episode:02d}", str(move.dst)) for move in plan.moves
+             if move.kind == "video" and move.episode is not None],
+        )
         await db.execute(
             """
             UPDATE download_tasks

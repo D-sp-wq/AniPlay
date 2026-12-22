@@ -27,6 +27,7 @@ class TorrentStatus(BaseModel):
     save_path: str = ""
     content_path: str = ""  # 下载内容的位置：单文件为文件路径，多文件为目录
     category: str = ""
+    added_on: int = 0
 
 
 class BaseDownloader(ABC):

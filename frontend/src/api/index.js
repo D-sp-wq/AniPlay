@@ -62,8 +62,8 @@ export function searchResources(q, { source = 'all', limit = 40, refresh = false
 }
 
 // 下载管理
-export function getDownloads() {
-  return apiGet('/api/downloads')
+export function getDownloads(params = {}) {
+  return apiGet('/api/downloads', params)
 }
 
 export function createDownload(payload) {
@@ -85,6 +85,11 @@ export function organizeDownload(taskId) {
 
 export function deleteDownload(taskId, { deleteFiles = false } = {}) {
   return thenRefreshStatus(apiDelete(`/api/downloads/${taskId}`, { delete_files: deleteFiles ? 'true' : 'false' }))
+}
+
+// 获取外部播放器直连地址：{ task_id, filename, stream_path }
+export function getPlayInfo(taskId, episode) {
+  return apiGet(`/api/downloads/${taskId}/play-info`, Number.isInteger(episode) ? { episode } : {})
 }
 
 // 追番订阅
@@ -161,11 +166,6 @@ export function getEvents({ limit = 50, level, beforeId } = {}) {
 // 这部番我追到哪了：{ subscribed, subscription_id, enabled, episodes: [...], downloaded, needs_attention }
 export function getAnimeProgress(bangumiId) {
   return apiGet(`/api/anime/${bangumiId}/progress`)
-}
-
-// 某一集（下载任务）的播放地址，交给 IINA 等播放器。返回 { url, filename }，url 以 / 开头、几个小时内有效
-export function getPlayLink(taskId) {
-  return apiPost(`/api/media/${taskId}/play-link`)
 }
 
 // 我的库（已订阅或有下载记录的番剧汇总）：{ items: [...] }

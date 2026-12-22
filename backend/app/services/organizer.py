@@ -9,15 +9,17 @@
 - 先生成完整计划再动手：只要计划有问题（找不到视频、目标冲突），一个文件都不会动。
 - 绝不覆盖已存在的文件，也不删除任何有内容的目录。
 - 不使用硬链接（proot 里没有真正的硬链接）：同一文件系统用重命名，跨文件系统用
-  “先复制、校验大小、再删原文件”。
+  “先复制、校验内容、再删原文件”。
 """
 
 import errno
+import hashlib
 import json
 import os
 import re
 import shutil
 import string
+import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -41,6 +43,15 @@ class PlannedMove:
     src: Path
     dst: Path
     kind: str  # "video" 或 "subtitle"
+    digest: str
+    episode: int | None = None
+
+
+def _digest(path: Path) -> str:
+    if path.is_symlink() or not path.is_file():
+        raise OrganizeError(f"文件不存在或不是普通文件：{path}")
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
 @dataclass
@@ -52,7 +63,7 @@ class Plan:
         """存进数据库的“整理清单”：删掉种子之前先记下要做什么，中途崩溃后也能接着做完。"""
         return json.dumps(
             {
-                "moves": [{"src": str(m.src), "dst": str(m.dst), "kind": m.kind} for m in self.moves],
+                "moves": [{"src": str(m.src), "dst": str(m.dst), "kind": m.kind, "digest": m.digest, "episode": m.episode} for m in self.moves],
                 "skipped": self.skipped,
             },
             ensure_ascii=False,
@@ -62,7 +73,7 @@ class Plan:
     def from_json(cls, text: str) -> "Plan":
         data = json.loads(text)
         return cls(
-            moves=[PlannedMove(Path(m["src"]), Path(m["dst"]), m["kind"]) for m in data["moves"]],
+            moves=[PlannedMove(Path(m["src"]), Path(m["dst"]), m["kind"], m.get("digest", ""), m.get("episode")) for m in data["moves"]],
             skipped=list(data.get("skipped", [])),
         )
 
@@ -71,8 +82,34 @@ def sanitize_name(name: str, fallback: str = "未命名") -> str:
     """把番名变成各平台都能用的文件夹/文件名。"""
     cleaned = _ILLEGAL_CHARS.sub(" ", name)
     cleaned = re.sub(r"\s+", " ", cleaned).strip(" .")
-    cleaned = cleaned[:_MAX_NAME_LENGTH].rstrip(" .")
+    cleaned = cleaned[:_MAX_NAME_LENGTH].encode("utf-8")[:220].decode("utf-8", "ignore").rstrip(" .")
     return cleaned or fallback
+
+
+_MOVIE_HINT_RE = re.compile(r"(?:剧场版|劇場版|\bmovie\b|\bova\b|\boad\b|特别篇|特別篇|映画)", re.IGNORECASE)
+_EXTRA_VIDEO_RE = re.compile(
+    r"(?:\bNCOP\d*\b|\bNCED\d*\b|\bOP\d*\b|\bED\d*\b|\bPV\d*\b|\bCM\d*\b|\bMenu\b|予告|预告|特典)",
+    re.IGNORECASE,
+)
+_PART_NUM_RE = re.compile(r"\bPart[\s._-]*([1-9])\b", re.IGNORECASE)
+
+
+def _part_episode_number(text: str | None, *, has_middle: bool = False) -> int | None:
+    """识别上下集 / 前后篇 / Part 1-3 等分篇标签，映射成连续集数。"""
+    if not text:
+        return None
+    part_match = _PART_NUM_RE.search(text)
+    if part_match:
+        return int(part_match.group(1))
+    if re.search(r"前[篇編编]|上[集卷]|第[一1][部章]", text):
+        return 1
+    if re.search(r"中[篇編编]|中[集卷]|第[二2][部章]", text):
+        return 2
+    if re.search(r"第[三3][部章]", text):
+        return 3
+    if re.search(r"[后後][篇編编]|下[集卷]", text):
+        return 3 if has_middle else 2
+    return None
 
 
 def episode_number(raw: str | None) -> int | None:
@@ -92,9 +129,15 @@ def _list_files(source: Path) -> list[Path]:
     return sorted(path for path in source.rglob("*") if path.is_file())
 
 
-def _same_file_size(a: Path, b: Path) -> bool:
+def _same_contents(a: Path, b: Path) -> bool:
     try:
-        return a.stat().st_size == b.stat().st_size
+        if a.is_symlink() or b.is_symlink() or a.stat().st_size != b.stat().st_size:
+            return False
+        with a.open("rb") as left, b.open("rb") as right:
+            while block := left.read(1024 * 1024):
+                if block != right.read(len(block)):
+                    return False
+            return not right.read(1)
     except OSError:
         return False
 
@@ -121,9 +164,12 @@ def validate_name_template(template: str) -> str:
     """
     template = template.strip()
     try:
-        names = {name for _, name, _, _ in string.Formatter().parse(template) if name is not None}
+        fields = list(string.Formatter().parse(template))
+        names = {name for _, name, _, _ in fields if name is not None}
     except ValueError as exc:
         raise ValueError(f"模板里的大括号不成对：{exc}") from exc
+    if any(spec or conversion for _, _, spec, conversion in fields):
+        raise ValueError("不支持格式修饰符，请使用 {title} - S{season}E{episode}，季集号会自动补零")
     unknown = names - _TEMPLATE_FIELDS
     if unknown:
         raise ValueError(f"模板里有不认识的占位符：{{{sorted(unknown)[0]}}}，只能用 {{title}} {{season}} {{episode}}")
@@ -140,8 +186,15 @@ def render_name(template: str, title: str, season: int, episode: int) -> str:
         template = validate_name_template(template)
     except ValueError:
         template = DEFAULT_NAME_TEMPLATE
-    name = template.format(title=title, season=f"{season:02d}", episode=f"{episode:02d}")
-    return sanitize_name(name, fallback=f"{title} - S{season:02d}E{episode:02d}")
+    # 只缩短标题，给扩展名、语言标签和复制临时后缀留出空间。
+    title = sanitize_name(title)
+    while True:
+        name = template.format(title=title, season=f"{season:02d}", episode=f"{episode:02d}")
+        if len(name) <= _MAX_NAME_LENGTH and len(name.encode("utf-8")) <= 210:
+            return sanitize_name(name)
+        if not title:
+            raise OrganizeError("模板固定部分过长，请缩短模板")
+        title = title[:-1].rstrip(" .")
 
 
 def build_plan(
@@ -172,28 +225,46 @@ def build_plan(
     title_dir = sanitize_name(show_title)
     season_dir = media_dir / title_dir / f"Season {season:02d}"
 
-    files = [f for f in only_files if f.is_file()] if only_files is not None else _list_files(source)
+    if only_files is not None:
+        missing = [f.name for f in only_files if not f.is_file()]
+        if missing:
+            raise OrganizeError("缺少所选文件，请重新校验：" + "、".join(missing))
+    files = only_files if only_files is not None else _list_files(source)
     videos = [f for f in files if f.suffix.lower() in VIDEO_EXTENSIONS]
     subtitles = [f for f in files if f.suffix.lower() in SUBTITLE_EXTENSIONS]
 
     plan = Plan()
     video_targets: dict[Path, Path] = {}  # 源视频 -> 目标视频，用来给字幕配对
     used_destinations: dict[Path, Path] = {}
+    has_middle = any(re.search(r"中[篇編编]|中[集卷]", v.stem) for v in videos)
+    is_movie_show = bool(_MOVIE_HINT_RE.search(show_title))
 
     for video in videos:
         episode = None
         if len(videos) == 1:
             episode = episode_number(task_episode)
+            if episode is None:
+                episode = _part_episode_number(task_episode, has_middle=has_middle)
         if episode is None:
             # 去掉扩展名再解析：“Show - 05.mkv” 这种名字里集数后面紧跟着扩展名，不去掉识别不出来
             episode = episode_number(parse_title(video.stem).episode)
+        if episode is None:
+            episode = _part_episode_number(video.stem, has_middle=has_middle)
+        if (
+            episode is None
+            and len(videos) == 1
+            and not _EXTRA_VIDEO_RE.search(video.stem)
+            and (_MOVIE_HINT_RE.search(video.stem) or is_movie_show)
+        ):
+            # 剧场版 / 单部 OVA 没有集数，按 S01E01 整理进媒体库
+            episode = 1
         if episode is None:
             plan.skipped.append(f"{video.name}：无法识别集数，已跳过")
             continue
 
         file_stem = render_name(name_template, title_dir, season, episode)
         dst = season_dir / f"{file_stem}{video.suffix.lower()}"
-        if dst.exists() and not _same_file_size(video, dst):
+        if dst.exists() and not _same_contents(video, dst):
             plan.skipped.append(f"{video.name}：媒体库里已有同名的另一个文件（{dst.name}），已跳过，原文件保留在下载目录")
             continue
         if dst in used_destinations:
@@ -203,7 +274,7 @@ def build_plan(
             )
         used_destinations[dst] = video
         video_targets[video] = dst
-        plan.moves.append(PlannedMove(video, dst, "video"))
+        plan.moves.append(PlannedMove(video, dst, "video", _digest(video), episode))
 
     if not video_targets:
         detail = "；".join(plan.skipped) if plan.skipped else "里面没有视频文件"
@@ -220,11 +291,11 @@ def build_plan(
         if dst in used_destinations:
             plan.skipped.append(f"{sub.name}：目标字幕名重复，已跳过")
             continue
-        if dst.exists() and not _same_file_size(sub, dst):
+        if dst.exists() and not _same_contents(sub, dst):
             plan.skipped.append(f"{sub.name}：媒体库里已有同名的另一个字幕（{dst.name}），已跳过")
             continue
         used_destinations[dst] = sub
-        plan.moves.append(PlannedMove(sub, dst, "subtitle"))
+        plan.moves.append(PlannedMove(sub, dst, "subtitle", _digest(sub)))
 
     return plan
 
@@ -234,11 +305,13 @@ def _match_subtitle(
 ) -> tuple[Path, Path] | None:
     """字幕和视频文件名开头一致（如 x.mkv 与 x.sc.ass），或整个下载里只有一个视频时配对。"""
     same_folder = [(v, d) for v, d in video_targets.items() if v.parent == sub.parent]
-    for video, dst in same_folder:
-        if sub.name.startswith(video.stem):
+    for video, dst in sorted(same_folder, key=lambda pair: len(pair[0].stem), reverse=True):
+        if sub.name.startswith(video.stem + "."):
             return video, dst
     if len(video_targets) == 1:
         video, dst = next(iter(video_targets.items()))
+        if sub.name.startswith(video.stem) and sub.name[len(video.stem):][:1].isdigit():
+            return None
         return video, dst
     return None
 
@@ -250,7 +323,7 @@ def move_file(src: Path, dst: Path) -> bool:
             return False  # 上一次整理时已经移过去了
         raise OrganizeError(f"源文件不见了：{src}")
     if dst.exists():
-        if _same_file_size(src, dst):
+        if _same_contents(src, dst):
             # 上次复制完成、但还没来得及删原文件就被打断了：目标是完整的，补删原文件即可
             try:
                 src.unlink()
@@ -271,16 +344,20 @@ def move_file(src: Path, dst: Path) -> bool:
             raise OrganizeError(f"移动 {src.name} 失败：{exc.strerror or exc}") from exc
 
     # 跨文件系统：先复制到临时名，校验大小，再改成正式名，最后才删原文件
-    part = dst.with_name(dst.name + _PART_SUFFIX)
+    part = None
     try:
+        with tempfile.NamedTemporaryFile(dir=dst.parent, suffix=_PART_SUFFIX, delete=False) as tmp:
+            part = Path(tmp.name)
         shutil.copy2(src, part)
         if part.stat().st_size != src.stat().st_size:
             raise OrganizeError(f"复制 {src.name} 后大小对不上，已保留原文件")
+        if not _same_contents(src, part) or dst.exists():
+            raise OrganizeError("复制校验失败或目标已存在，已保留原文件")
         os.replace(part, dst)
     except OSError as exc:
         raise OrganizeError(f"复制 {src.name} 失败：{exc.strerror or exc}") from exc
     finally:
-        if part.exists():
+        if part is not None:
             part.unlink(missing_ok=True)
     try:
         src.unlink()
@@ -291,8 +368,13 @@ def move_file(src: Path, dst: Path) -> bool:
 
 def execute_plan(plan: Plan) -> list[Path]:
     """按计划移动文件，返回已经就位的目标文件。出错时抛 OrganizeError（已移动的不会撤销）。"""
+    if not plan.moves:
+        raise OrganizeError("整理清单为空，请手动核对")
     done: list[Path] = []
     for move in plan.moves:
+        current = move.src if move.src.exists() else move.dst
+        if not move.digest or _digest(current) != move.digest:
+            raise OrganizeError(f"文件已变更或旧清单缺少校验值，请手动核对：{current}")
         move_file(move.src, move.dst)
         done.append(move.dst)
     return done

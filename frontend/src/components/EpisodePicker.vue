@@ -2,24 +2,31 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 
-import { createDownload, getAnimeProgress, getAppSettings, getPlayLink, updateAppSettings } from '../api'
+import { createDownload, getAnimeProgress, getAppSettings, getPlayInfo, updateAppSettings } from '../api'
+import { getPlayerLabel, getPlayerPreference, openInPlayer } from '../utils/player'
 import {
+  detectPart,
   episodeNumber,
   groupByEpisode,
+  groupByPart,
+  isMovieEntry,
   mismatchNote,
+  sortSingleVersions,
   taskState,
   topSubgroups,
   versionSummary,
 } from '../utils/episodes'
-import { isMacComputer, openInIina } from '../utils/player'
 
 const props = defineProps({
   bangumiId: { type: Number, required: true },
   showTitle: { type: String, default: '' },
   totalEpisodes: { type: Number, default: 0 },
+  tags: { type: Array, default: () => [] },
   resources: { type: Array, default: () => [] },
   loading: { type: Boolean, default: false },
   error: { type: String, default: '' },
+  season: { type: Number, default: 1 },
+  offset: { type: Number, default: 0 },
   subscriptionId: { type: Number, default: null },
 })
 
@@ -65,20 +72,43 @@ async function loadProgress() {
   }
 }
 
+const TASK_RANK = { done: 3, queued: 2, failed: 1 }
+
 const taskByEpisode = computed(() => {
   const map = new Map()
-  const rank = { done: 3, queued: 2, failed: 1 }
   for (const task of tasks.value) {
+    if (task.season && task.season !== props.season) continue
     const ep = episodeNumber({ parsed: { episode: task.episode } })
     if (ep == null) continue
     const state = taskState(task)
     const current = map.get(ep)
-    if (!current || rank[state] > rank[current.state]) map.set(ep, { state, task })
+    if (!current || TASK_RANK[state] > TASK_RANK[current.state]) map.set(ep, { state, task })
   }
   return map
 })
 
-const hasActive = computed(() => [...taskByEpisode.value.values()].some((t) => t.state === 'queued'))
+const taskByPart = computed(() => {
+  const map = new Map()
+  for (const task of tasks.value) {
+    const part = detectPart(task.episode || '') || detectPart(task.raw_title || '')
+    if (!part) continue
+    const state = taskState(task)
+    const current = map.get(part.key)
+    if (!current || TASK_RANK[state] > TASK_RANK[current.state]) map.set(part.key, { state, task })
+  }
+  return map
+})
+
+const singleTask = computed(() => {
+  let best = null
+  for (const task of tasks.value) {
+    const state = taskState(task)
+    if (!best || TASK_RANK[state] > TASK_RANK[best.state]) best = { state, task }
+  }
+  return best
+})
+
+const hasActive = computed(() => tasks.value.some((t) => taskState(t) === 'queued'))
 
 watch(
   hasActive,
@@ -94,16 +124,119 @@ onMounted(() => {
 })
 onBeforeUnmount(() => clearInterval(pollTimer))
 
-// ---- 按集分组 ----
-const grouped = computed(() => groupByEpisode(props.resources, prefs.value))
+// ---- 按集分组 / 分篇 / 整片模式 ----
+const relevant = computed(() => props.resources.filter(item =>
+  !item.parsed?.season_explicit || item.parsed.season === props.season))
+const grouped = computed(() => groupByEpisode(relevant.value, prefs.value, props.season, props.offset))
+const partGrouped = computed(() => groupByPart(relevant.value, prefs.value, props.totalEpisodes))
+const singleVersions = computed(() => sortSingleVersions(relevant.value, prefs.value))
+
+const displayMode = computed(() => {
+  if (partGrouped.value.parts.length >= 2 && (grouped.value.byEpisode.size <= 1 || props.totalEpisodes <= 3)) {
+    return 'parts'
+  }
+  const movieLike = isMovieEntry({
+    title: props.showTitle,
+    totalEpisodes: props.totalEpisodes,
+    tags: props.tags,
+  })
+  if (movieLike && grouped.value.byEpisode.size <= 1) {
+    return 'single'
+  }
+  if (grouped.value.byEpisode.size === 0 && props.totalEpisodes <= 1 && singleVersions.value.length > 0) {
+    return 'single'
+  }
+  return 'episodes'
+})
+
 const subgroupChoices = computed(() => {
-  const list = topSubgroups(props.resources)
+  const list = topSubgroups(relevant.value)
   if (prefs.value.subgroup && !list.includes(prefs.value.subgroup)) list.push(prefs.value.subgroup)
   return list
 })
 
-const pushing = ref(new Set()) // 正在提交下载的集数
+const pushing = ref(new Set()) // 正在提交下载的集数或篇目 key
 const pushError = ref('')
+
+// ---- 分篇模式状态 ----
+const selectedPartKey = ref(null)
+watch(
+  () => partGrouped.value.parts,
+  (parts) => {
+    if (!parts.length) {
+      selectedPartKey.value = null
+      return
+    }
+    if (!parts.some((p) => p.key === selectedPartKey.value)) {
+      selectedPartKey.value = parts[0].key
+    }
+  },
+  { immediate: true },
+)
+
+function partStateOf(partKey) {
+  if (pushing.value.has(partKey)) return 'queued'
+  const task = taskByPart.value.get(partKey)
+  if (task) return task.state
+  return partGrouped.value.byPart.has(partKey) ? 'ready' : 'none'
+}
+
+function selectPart(partKey) {
+  selectedPartKey.value = partKey
+  showOthers.value = false
+  showRaw.value = false
+}
+
+const partTiles = computed(() =>
+  partGrouped.value.parts.map((part) => {
+    const state = partStateOf(part.key)
+    const task = taskByPart.value.get(part.key)?.task
+    let tag
+    if (state === 'done') tag = '已下载'
+    else if (state === 'queued') tag = task && task.progress > 0 ? `${Math.round(task.progress * 100)}%` : '下载中'
+    else if (state === 'failed') tag = '出错'
+    else tag = '可下载'
+    return { ...part, state, tag }
+  }),
+)
+
+const selectedPart = computed(() => {
+  const part = partGrouped.value.byPart.get(selectedPartKey.value)
+  if (!part) return null
+  const best = part.versions[0] || null
+  return {
+    key: part.key,
+    label: part.label,
+    episode: String(part.order).padStart(2, '0'),
+    state: partStateOf(part.key),
+    versions: part.versions,
+    best,
+    others: part.versions.slice(1),
+    note: mismatchNote(best, prefs.value),
+    task: taskByPart.value.get(part.key)?.task || null,
+    taskNote: taskByPart.value.get(part.key)?.task?.note || '',
+  }
+})
+
+// ---- 剧场版 / 单部模式状态 ----
+const singleState = computed(() => {
+  if (pushing.value.has('single')) return 'queued'
+  if (singleTask.value) return singleTask.value.state
+  return singleVersions.value.length ? 'ready' : 'none'
+})
+
+const selectedSingle = computed(() => {
+  const best = singleVersions.value[0] || null
+  return {
+    state: singleState.value,
+    versions: singleVersions.value,
+    best,
+    others: singleVersions.value.slice(1),
+    note: mismatchNote(best, prefs.value),
+    task: singleTask.value?.task || null,
+    taskNote: singleTask.value?.task?.note || '',
+  }
+})
 
 function stateOf(ep) {
   if (pushing.value.has(ep)) return 'queued'
@@ -114,10 +247,13 @@ function stateOf(ep) {
 
 // 下载过的最大集数：资源检索失败或查不到时，已下载的集也要有格子（才能播放）
 const maxTaskEpisode = computed(() => Math.max(0, ...taskByEpisode.value.keys()))
-
 const episodeCount = computed(() =>
-  Math.min(Math.max(props.totalEpisodes || 0, grouped.value.latest, maxTaskEpisode.value), 200),
+  Math.max(Math.min(props.totalEpisodes || 0, 10000), grouped.value.latest, maxTaskEpisode.value),
 )
+const pageSize = 100
+const page = ref(1)
+const pageCount = computed(() => Math.max(1, Math.ceil(episodeCount.value / pageSize)))
+watch(pageCount, count => { page.value = Math.min(page.value, count) })
 
 const tiles = computed(() =>
   Array.from({ length: episodeCount.value }, (_, i) => {
@@ -134,6 +270,7 @@ const tiles = computed(() =>
   }),
 )
 
+const visibleTiles = computed(() => tiles.value.slice((page.value - 1) * pageSize, page.value * pageSize))
 const doneCount = computed(() => tiles.value.filter((t) => t.state === 'done').length)
 const queuedCount = computed(() => tiles.value.filter((t) => t.state === 'queued').length)
 const readyEpisodes = computed(() => tiles.value.filter((t) => t.state === 'ready').map((t) => t.ep))
@@ -148,7 +285,10 @@ const userPicked = ref(false) // 用户自己点过某一集后，就不再自�
 watch(
   () => grouped.value.latest || maxTaskEpisode.value,
   (latest) => {
-    if (!userPicked.value) selectedEp.value = latest || null
+    if (!userPicked.value) {
+      selectedEp.value = latest || null
+      page.value = Math.max(1, Math.ceil(latest / pageSize))
+    }
   },
   { immediate: true },
 )
@@ -172,56 +312,60 @@ const selected = computed(() => {
     best,
     others: versions.slice(1),
     note: mismatchNote(best, prefs.value),
-    taskNote: taskByEpisode.value.get(ep)?.task?.note || '',
     task: taskByEpisode.value.get(ep)?.task || null,
+    taskNote: taskByEpisode.value.get(ep)?.task?.note || '',
   }
 })
 
-// ---- 播放（目前只支持 Mac 上的 IINA）----
-const canUseIina = isMacComputer()
-const playing = ref(false)
+// ---- 外部播放 ----
+const playingKey = ref('')
+const playMessage = ref('')
 const playError = ref('')
-// 整理进媒体库后才能播放（下载完还没整理时文件还在下载目录里）
-const playableTask = computed(() =>
-  selected.value.task && selected.value.task.organize_status === 'done' ? selected.value.task : null,
-)
+const playerLabel = computed(() => {
+  const id = getPlayerPreference()
+  return id === 'copy' ? '复制播放链接' : `用 ${getPlayerLabel(id)} 播放`
+})
 
-async function playInIina() {
-  if (!playableTask.value || playing.value) return
-  playing.value = true
+async function playTask(taskId, key) {
+  if (!taskId || playingKey.value) return
+  playingKey.value = String(key)
+  playMessage.value = ''
   playError.value = ''
   try {
-    const link = await getPlayLink(playableTask.value.task_id)
-    openInIina(link.url)
+    const info = await getPlayInfo(taskId, key)
+    const result = await openInPlayer(info.stream_path)
+    playMessage.value = result.label
   } catch (e) {
-    playError.value = e.message
+    playError.value = e.message || '无法拉起播放器'
   } finally {
-    playing.value = false
+    playingKey.value = ''
   }
 }
 
 // ---- 下载 ----
-async function pushVersion(item, ep) {
+async function pushVersion(item, epOrKey, episodeOverride) {
   const target = item.magnet || item.torrent_url
   if (!target) return
   pushError.value = ''
-  pushing.value = new Set(pushing.value).add(ep)
+  pushing.value = new Set(pushing.value).add(epOrKey)
+  const label = typeof epOrKey === 'number' ? `第 ${epOrKey} 话` : epOrKey === 'single' ? '正片' : episodeOverride || '资源'
   try {
     await createDownload({
       raw_title: item.title,
       magnet_or_torrent: target,
       bangumi_id: props.bangumiId,
-      episode: item.parsed?.episode ?? null,
+      episode: episodeOverride !== undefined ? episodeOverride : item.parsed?.episode ?? null,
       info_hash: item.info_hash ?? null,
       subscription_id: props.subscriptionId,
+      season: props.season,
       show_title: props.showTitle || null,
     })
   } catch (e) {
-    if (e.status !== 409) pushError.value = `第 ${ep} 话没能开始下载：${e.message}`
+    if (e.status !== 409) pushError.value = `${label}没能开始下载：${e.message}`
   } finally {
     await loadProgress()
     const next = new Set(pushing.value)
-    next.delete(ep)
+    next.delete(epOrKey)
     pushing.value = next
   }
 }
@@ -257,8 +401,8 @@ function chipClass(on) {
 
 <template>
   <div class="space-y-4">
-    <!-- 进度与"补齐" -->
-    <div class="flex flex-wrap items-center justify-between gap-3">
+    <!-- 进度与"补齐"（仅标准剧集模式展示） -->
+    <div v-if="displayMode === 'episodes'" class="flex flex-wrap items-center justify-between gap-3">
       <div class="min-w-48 flex-1 space-y-1.5">
         <p class="text-sm text-slate-600 dark:text-slate-300">
           已下载 <b class="text-slate-900 dark:text-slate-100">{{ doneCount }}</b> 集
@@ -276,7 +420,7 @@ function chipClass(on) {
         class="h-11 rounded-xl bg-indigo-600 px-4 text-sm font-semibold text-white transition hover:bg-indigo-500 disabled:bg-slate-300 disabled:text-slate-600 dark:disabled:bg-slate-700 dark:disabled:text-slate-300"
         @click="fillAll"
       >
-        {{ filling ? '正在加入…' : readyEpisodes.length ? `补齐 ${readyEpisodes.length} 集（按偏好）` : '没有可补的集' }}
+        {{ filling ? '正在加入…' : readyEpisodes.length ? `补齐 ${readyEpisodes.length} 集（全部页面）` : '没有可补的集' }}
       </button>
     </div>
 
@@ -348,15 +492,284 @@ function chipClass(on) {
       <div v-for="n in 12" :key="n" class="h-[4.5rem] animate-pulse rounded-xl bg-slate-100 dark:bg-slate-800/70" />
     </div>
     <p
-      v-else-if="!tiles.length && !error"
+      v-else-if="displayMode === 'episodes' && !tiles.length && !error"
       class="rounded-xl border border-dashed border-slate-300 p-6 text-center text-sm text-slate-500 dark:border-slate-700 dark:text-slate-400"
     >
       还没有找到这部番的资源。可能还没开播，或者资源站用的是别的名字，可以在下方换个关键词试试。
     </p>
-    <template v-else-if="tiles.length">
+    <!-- 剧场版 / 单部模式 -->
+    <template v-else-if="displayMode === 'single'">
+      <div
+        v-if="!selectedSingle.versions.length && selectedSingle.state === 'done' && selectedSingle.task?.task_id"
+        class="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3.5 dark:border-emerald-800 dark:bg-emerald-950/40"
+      >
+        <div class="space-y-0.5">
+          <p class="text-sm font-medium text-emerald-800 dark:text-emerald-200">正片已下载</p>
+          <p v-if="playMessage" class="text-sm text-emerald-700 dark:text-emerald-400">{{ playMessage }}</p>
+          <p v-if="playError" class="text-sm text-rose-600 dark:text-rose-400">{{ playError }}</p>
+        </div>
+        <button
+          type="button"
+          :disabled="playingKey === 'single'"
+          class="h-11 rounded-xl bg-emerald-600 px-5 text-sm font-semibold text-white transition hover:bg-emerald-500 disabled:opacity-60"
+          @click="playTask(selectedSingle.task.task_id, 'single')"
+        >
+          {{ playingKey === 'single' ? '正在打开…' : `▶ ${playerLabel}` }}
+        </button>
+      </div>
+      <p
+        v-else-if="!selectedSingle.versions.length"
+        class="rounded-xl border border-dashed border-slate-300 p-6 text-center text-sm text-slate-500 dark:border-slate-700 dark:text-slate-400"
+      >
+        还没有找到这部作品的资源。可能还没上线，或者资源站用的是别的名字，可以在下方换个关键词试试。
+      </p>
+      <div v-else class="space-y-3">
+        <p v-if="selectedSingle.state === 'failed' && selectedSingle.taskNote" class="text-sm text-rose-600 dark:text-rose-400">
+          上次下载出错：{{ selectedSingle.taskNote }}。可以换个版本重新下，或到下载页处理。
+        </p>
+
+        <div
+          v-if="selectedSingle.best"
+          class="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-indigo-200 bg-indigo-50 px-4 py-3.5 dark:border-indigo-800 dark:bg-indigo-950/50"
+        >
+          <div class="min-w-0 space-y-0.5">
+            <p class="text-xs text-indigo-700 dark:text-indigo-300">
+              按你的偏好推荐 · 共 {{ selectedSingle.versions.length }} 个版本
+            </p>
+            <p class="text-base font-semibold text-slate-900 dark:text-slate-100">
+              {{ selectedSingle.best.parsed?.subgroup || '未知字幕组' }}
+            </p>
+            <p class="text-sm text-slate-600 dark:text-slate-300">{{ versionSummary(selectedSingle.best) }}</p>
+            <p v-if="selectedSingle.note" class="text-xs text-amber-700 dark:text-amber-400">{{ selectedSingle.note }}</p>
+          </div>
+          <div class="flex flex-wrap items-center gap-2">
+            <button
+              v-if="selectedSingle.state === 'done' && selectedSingle.task?.task_id"
+              type="button"
+              :disabled="playingKey === 'single'"
+              class="h-11 rounded-xl bg-emerald-600 px-5 text-sm font-semibold text-white transition hover:bg-emerald-500 disabled:opacity-60"
+              @click="playTask(selectedSingle.task.task_id, 'single')"
+            >
+              {{ playingKey === 'single' ? '正在打开…' : `▶ ${playerLabel}` }}
+            </button>
+            <button
+              v-else
+              type="button"
+              :disabled="selectedSingle.state === 'queued'"
+              class="h-11 min-w-28 rounded-xl bg-indigo-600 px-5 text-sm font-semibold text-white transition hover:bg-indigo-500 disabled:bg-slate-300 disabled:text-slate-600 dark:disabled:bg-slate-700 dark:disabled:text-slate-300"
+              @click="pushVersion(selectedSingle.best, 'single', null)"
+            >
+              {{ { queued: '下载中…', failed: '重新下载' }[selectedSingle.state] || '下载正片' }}
+            </button>
+          </div>
+        </div>
+
+        <p v-if="playMessage" class="text-sm text-emerald-700 dark:text-emerald-400">{{ playMessage }}</p>
+        <p v-if="playError" class="text-sm text-rose-600 dark:text-rose-400">{{ playError }}</p>
+
+        <p v-if="pushError" class="text-sm text-rose-600 dark:text-rose-400">
+          {{ pushError }}
+          <RouterLink to="/settings" class="ml-1 underline underline-offset-2">检查下载器设置</RouterLink>
+        </p>
+
+        <div v-if="selectedSingle.others.length">
+          <button
+            type="button"
+            class="h-9 text-sm font-medium text-indigo-600 hover:underline dark:text-indigo-400"
+            @click="showOthers = !showOthers"
+          >
+            {{ showOthers ? '收起' : '换个版本' }}（另外 {{ selectedSingle.others.length }} 个）
+          </button>
+          <div v-if="showOthers" class="space-y-2">
+            <ul class="divide-y divide-slate-100 rounded-xl border border-slate-200 dark:divide-slate-800 dark:border-slate-800">
+              <li
+                v-for="item in selectedSingle.others"
+                :key="item.info_hash || item.title"
+                class="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5"
+              >
+                <div class="min-w-0 space-y-0.5">
+                  <p class="text-sm text-slate-800 dark:text-slate-200">
+                    {{ item.parsed?.subgroup || '未知字幕组' }}
+                    <span class="text-slate-500 dark:text-slate-400">· {{ versionSummary(item) }}</span>
+                  </p>
+                  <p v-if="showRaw" class="break-all text-xs text-slate-500 dark:text-slate-400">{{ item.title }}</p>
+                </div>
+                <button
+                  type="button"
+                  :disabled="selectedSingle.state === 'queued'"
+                  class="h-9 shrink-0 rounded-lg border border-slate-200 px-3 text-xs text-slate-700 transition hover:bg-slate-50 disabled:opacity-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
+                  @click="pushVersion(item, 'single', null)"
+                >
+                  用这个版本
+                </button>
+              </li>
+            </ul>
+            <button
+              type="button"
+              class="h-8 text-xs text-slate-500 hover:underline dark:text-slate-400"
+              @click="showRaw = !showRaw"
+            >
+              {{ showRaw ? '隐藏原始标题' : '显示原始标题（排查用）' }}
+            </button>
+          </div>
+        </div>
+      </div>
+    </template>
+
+    <!-- 上下集 / 前后篇 / Part 分篇模式 -->
+    <template v-else-if="displayMode === 'parts'">
+      <div class="flex flex-wrap gap-2.5">
+        <button
+          v-for="part in partTiles"
+          :key="part.key"
+          type="button"
+          class="flex h-[4.5rem] min-w-24 flex-col items-center justify-center gap-0.5 rounded-xl border px-4 transition"
+          :class="[TILE_CLASS[part.state], part.key === selectedPartKey ? 'ring-2 ring-indigo-500 ring-offset-2 ring-offset-white dark:ring-offset-slate-900' : '']"
+          :aria-pressed="part.key === selectedPartKey"
+          @click="selectPart(part.key)"
+        >
+          <span class="text-base font-bold leading-none">{{ part.label }}</span>
+          <span class="text-xs opacity-90">{{ part.tag }}</span>
+        </button>
+      </div>
+
+      <div v-if="selectedPart" class="space-y-3 border-t border-slate-100 pt-4 dark:border-slate-800">
+        <h3 class="text-base font-bold text-slate-900 dark:text-slate-100">
+          {{ selectedPart.label }}
+          <span v-if="selectedPart.versions.length" class="ml-2 text-xs font-normal text-slate-500 dark:text-slate-400">
+            {{ selectedPart.versions.length }} 个版本
+          </span>
+        </h3>
+
+        <p v-if="selectedPart.state === 'failed' && selectedPart.taskNote" class="text-sm text-rose-600 dark:text-rose-400">
+          上次下载出错：{{ selectedPart.taskNote }}。可以换个版本重新下，或到下载页处理。
+        </p>
+
+        <div
+          v-if="selectedPart.best"
+          class="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-indigo-200 bg-indigo-50 px-4 py-3.5 dark:border-indigo-800 dark:bg-indigo-950/50"
+        >
+          <div class="min-w-0 space-y-0.5">
+            <p class="text-xs text-indigo-700 dark:text-indigo-300">按你的偏好推荐</p>
+            <p class="text-base font-semibold text-slate-900 dark:text-slate-100">
+              {{ selectedPart.best.parsed?.subgroup || '未知字幕组' }}
+            </p>
+            <p class="text-sm text-slate-600 dark:text-slate-300">{{ versionSummary(selectedPart.best) }}</p>
+            <p v-if="selectedPart.note" class="text-xs text-amber-700 dark:text-amber-400">{{ selectedPart.note }}</p>
+          </div>
+          <div class="flex flex-wrap items-center gap-2">
+            <button
+              v-if="selectedPart.state === 'done' && selectedPart.task?.task_id"
+              type="button"
+              :disabled="playingKey === selectedPart.key"
+              class="h-11 rounded-xl bg-emerald-600 px-5 text-sm font-semibold text-white transition hover:bg-emerald-500 disabled:opacity-60"
+              @click="playTask(selectedPart.task.task_id, selectedPart.key)"
+            >
+              {{ playingKey === selectedPart.key ? '正在打开…' : `▶ ${playerLabel}` }}
+            </button>
+            <button
+              v-else
+              type="button"
+              :disabled="selectedPart.state === 'queued'"
+              class="h-11 min-w-28 rounded-xl bg-indigo-600 px-5 text-sm font-semibold text-white transition hover:bg-indigo-500 disabled:bg-slate-300 disabled:text-slate-600 dark:disabled:bg-slate-700 dark:disabled:text-slate-300"
+              @click="pushVersion(selectedPart.best, selectedPart.key, selectedPart.episode)"
+            >
+              {{ { queued: '下载中…', failed: '重新下载' }[selectedPart.state] || `下载${selectedPart.label}` }}
+            </button>
+          </div>
+        </div>
+
+        <p v-if="playMessage" class="text-sm text-emerald-700 dark:text-emerald-400">{{ playMessage }}</p>
+        <p v-if="playError" class="text-sm text-rose-600 dark:text-rose-400">{{ playError }}</p>
+
+        <p v-if="pushError" class="text-sm text-rose-600 dark:text-rose-400">
+          {{ pushError }}
+          <RouterLink to="/settings" class="ml-1 underline underline-offset-2">检查下载器设置</RouterLink>
+        </p>
+
+        <div v-if="selectedPart.others.length">
+          <button
+            type="button"
+            class="h-9 text-sm font-medium text-indigo-600 hover:underline dark:text-indigo-400"
+            @click="showOthers = !showOthers"
+          >
+            {{ showOthers ? '收起' : '换个版本' }}（另外 {{ selectedPart.others.length }} 个）
+          </button>
+          <div v-if="showOthers" class="space-y-2">
+            <ul class="divide-y divide-slate-100 rounded-xl border border-slate-200 dark:divide-slate-800 dark:border-slate-800">
+              <li
+                v-for="item in selectedPart.others"
+                :key="item.info_hash || item.title"
+                class="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5"
+              >
+                <div class="min-w-0 space-y-0.5">
+                  <p class="text-sm text-slate-800 dark:text-slate-200">
+                    {{ item.parsed?.subgroup || '未知字幕组' }}
+                    <span class="text-slate-500 dark:text-slate-400">· {{ versionSummary(item) }}</span>
+                  </p>
+                  <p v-if="showRaw" class="break-all text-xs text-slate-500 dark:text-slate-400">{{ item.title }}</p>
+                </div>
+                <button
+                  type="button"
+                  :disabled="selectedPart.state === 'queued'"
+                  class="h-9 shrink-0 rounded-lg border border-slate-200 px-3 text-xs text-slate-700 transition hover:bg-slate-50 disabled:opacity-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
+                  @click="pushVersion(item, selectedPart.key, selectedPart.episode)"
+                >
+                  用这个版本
+                </button>
+              </li>
+            </ul>
+            <button
+              type="button"
+              class="h-8 text-xs text-slate-500 hover:underline dark:text-slate-400"
+              @click="showRaw = !showRaw"
+            >
+              {{ showRaw ? '隐藏原始标题' : '显示原始标题（排查用）' }}
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <details v-if="partGrouped.others.length" class="rounded-xl border border-slate-200 px-4 py-2 dark:border-slate-800">
+        <summary class="cursor-pointer py-1 text-sm text-slate-600 dark:text-slate-300">
+          其他资源（{{ partGrouped.others.length }}）
+        </summary>
+        <ul class="mt-2 divide-y divide-slate-100 dark:divide-slate-800">
+          <li
+            v-for="item in partGrouped.others"
+            :key="item.info_hash || item.title"
+            class="flex flex-wrap items-center justify-between gap-2 py-2.5"
+          >
+            <div class="min-w-0 space-y-0.5">
+              <p class="text-sm text-slate-800 dark:text-slate-200">
+                {{ item.parsed?.subgroup || '未知字幕组' }}
+                <span class="text-slate-500 dark:text-slate-400">· {{ versionSummary(item) }}</span>
+              </p>
+              <p class="break-all text-xs text-slate-500 dark:text-slate-400">{{ item.title }}</p>
+            </div>
+            <button
+              type="button"
+              :disabled="!(item.magnet || item.torrent_url)"
+              class="h-9 shrink-0 rounded-lg border border-slate-200 px-3 text-xs text-slate-700 transition hover:bg-slate-50 disabled:opacity-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
+              @click="pushVersion(item, 'other', null)"
+            >
+              下载
+            </button>
+          </li>
+        </ul>
+      </details>
+    </template>
+
+    <!-- 标准剧集模式 -->
+    <template v-else>
+      <nav v-if="pageCount > 1" class="flex items-center justify-center gap-4 text-sm">
+        <button type="button" class="disabled:opacity-40" :disabled="page === 1" @click="page--">上一页</button>
+        <span>第 {{ (page - 1) * pageSize + 1 }}–{{ Math.min(page * pageSize, episodeCount) }} 集</span>
+        <button type="button" class="disabled:opacity-40" :disabled="page === pageCount" @click="page++">下一页</button>
+      </nav>
       <div class="grid grid-cols-[repeat(auto-fill,minmax(4.5rem,1fr))] gap-2.5">
         <button
-          v-for="t in tiles"
+          v-for="t in visibleTiles"
           :key="t.ep"
           type="button"
           class="flex h-[4.5rem] flex-col items-center justify-center gap-0.5 rounded-xl border transition"
@@ -389,29 +802,6 @@ function chipClass(on) {
           上次下载出错：{{ selected.taskNote }}。可以换个版本重新下，或到下载页处理。
         </p>
 
-        <!-- 已整理进媒体库：直接用 IINA 播放 -->
-        <div
-          v-if="selected.state === 'done' && canUseIina"
-          class="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3.5 dark:border-emerald-800 dark:bg-emerald-950/40"
-        >
-          <p class="text-sm text-slate-700 dark:text-slate-200">
-            {{
-              playableTask
-                ? '这一集已经在媒体库里了，用 IINA 直接播放（可以拖动进度条）。'
-                : '这一集下载好了，正在整理进媒体库，整理好后就能播放。'
-            }}
-          </p>
-          <button
-            type="button"
-            :disabled="!playableTask || playing"
-            class="h-11 min-w-28 rounded-xl bg-emerald-600 px-5 text-sm font-semibold text-white transition hover:bg-emerald-500 disabled:bg-slate-300 disabled:text-slate-600 dark:disabled:bg-slate-700 dark:disabled:text-slate-300"
-            @click="playInIina"
-          >
-            {{ playing ? '正在打开…' : '▶ 用 IINA 播放' }}
-          </button>
-        </div>
-        <p v-if="playError" class="text-sm text-rose-600 dark:text-rose-400">播放失败：{{ playError }}</p>
-
         <div
           v-if="selected.best"
           class="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-indigo-200 bg-indigo-50 px-4 py-3.5 dark:border-indigo-800 dark:bg-indigo-950/50"
@@ -424,13 +814,39 @@ function chipClass(on) {
             <p class="text-sm text-slate-600 dark:text-slate-300">{{ versionSummary(selected.best) }}</p>
             <p v-if="selected.note" class="text-xs text-amber-700 dark:text-amber-400">{{ selected.note }}</p>
           </div>
+          <div class="flex flex-wrap items-center gap-2">
+            <button
+              v-if="selected.state === 'done' && selected.task?.task_id"
+              type="button"
+              :disabled="playingKey === String(selected.ep)"
+              class="h-11 rounded-xl bg-emerald-600 px-5 text-sm font-semibold text-white transition hover:bg-emerald-500 disabled:opacity-60"
+              @click="playTask(selected.task.task_id, selected.ep)"
+            >
+              {{ playingKey === String(selected.ep) ? '正在打开…' : `▶ ${playerLabel}` }}
+            </button>
+            <button
+              v-else
+              type="button"
+              :disabled="selected.state === 'queued'"
+              class="h-11 min-w-28 rounded-xl bg-indigo-600 px-5 text-sm font-semibold text-white transition hover:bg-indigo-500 disabled:bg-slate-300 disabled:text-slate-600 dark:disabled:bg-slate-700 dark:disabled:text-slate-300"
+              @click="pushVersion(selected.best, selected.ep)"
+            >
+              {{ { queued: '下载中…', failed: '重新下载' }[selected.state] || '下载这一集' }}
+            </button>
+          </div>
+        </div>
+        <div
+          v-else-if="selected.state === 'done' && selected.task?.task_id"
+          class="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3.5 dark:border-emerald-800 dark:bg-emerald-950/40"
+        >
+          <p class="text-sm font-medium text-emerald-800 dark:text-emerald-200">这一集已下载到媒体库</p>
           <button
             type="button"
-            :disabled="selected.state === 'queued' || selected.state === 'done'"
-            class="h-11 min-w-28 rounded-xl bg-indigo-600 px-5 text-sm font-semibold text-white transition hover:bg-indigo-500 disabled:bg-slate-300 disabled:text-slate-600 dark:disabled:bg-slate-700 dark:disabled:text-slate-300"
-            @click="pushVersion(selected.best, selected.ep)"
+            :disabled="playingKey === String(selected.ep)"
+            class="h-11 rounded-xl bg-emerald-600 px-5 text-sm font-semibold text-white transition hover:bg-emerald-500 disabled:opacity-60"
+            @click="playTask(selected.task.task_id, selected.ep)"
           >
-            {{ { done: '已下载', queued: '下载中…', failed: '重新下载' }[selected.state] || '下载这一集' }}
+            {{ playingKey === String(selected.ep) ? '正在打开…' : `▶ ${playerLabel}` }}
           </button>
         </div>
         <p
@@ -443,6 +859,9 @@ function chipClass(on) {
               : '资源站里没找到这一集，可能被合并进合集了（见下方"合集和其他资源"）。'
           }}
         </p>
+
+        <p v-if="playMessage" class="text-sm text-emerald-700 dark:text-emerald-400">{{ playMessage }}</p>
+        <p v-if="playError" class="text-sm text-rose-600 dark:text-rose-400">{{ playError }}</p>
 
         <p v-if="pushError" class="text-sm text-rose-600 dark:text-rose-400">
           {{ pushError }}
@@ -493,8 +912,11 @@ function chipClass(on) {
       </div>
     </template>
 
-    <!-- 合集、认不出集数的资源：少用，收起来 -->
-    <details v-if="grouped.others.length" class="rounded-xl border border-slate-200 px-4 py-2 dark:border-slate-800">
+    <!-- 合集、认不出集数的资源：仅标准剧集模式显示，少用，收起来 -->
+    <details
+      v-if="displayMode === 'episodes' && grouped.others.length"
+      class="rounded-xl border border-slate-200 px-4 py-2 dark:border-slate-800"
+    >
       <summary class="cursor-pointer py-1 text-sm text-slate-600 dark:text-slate-300">
         合集和其他资源（{{ grouped.others.length }}）
       </summary>
@@ -508,7 +930,7 @@ function chipClass(on) {
             <p class="text-sm text-slate-800 dark:text-slate-200">
               {{ item.parsed?.subgroup || '未知字幕组' }}
               <span class="text-slate-500 dark:text-slate-400">
-                · {{ item.parsed?.is_collection ? '合集' : '集数认不出' }} · {{ versionSummary(item) }}
+                · {{ item.parsed?.is_collection ? '合集' : '请核对季度和集数' }} · {{ versionSummary(item) }}
               </span>
             </p>
             <p class="break-all text-xs text-slate-500 dark:text-slate-400">{{ item.title }}</p>

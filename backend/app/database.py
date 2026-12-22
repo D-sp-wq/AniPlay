@@ -146,7 +146,9 @@ async def init_db(db_path: Path, migrations_dir: Path = MIGRATIONS_DIR) -> int:
             # 升级前先留一份：脚本出了问题（或升级后才发现不对）还能退回去
             from app.backup import backup_database
 
-            await asyncio.to_thread(backup_database, db_path, f"-before-v{pending[-1][0]}")
+            saved = await asyncio.to_thread(backup_database, db_path, f"-before-v{pending[-1][0]}")
+            if saved is None or not saved.is_file():
+                raise MigrationError("升级前备份失败，数据库版本未改变。请检查备份目录权限和可用空间后重启。")
         for version, name, statements in pending:
             logger.info("执行数据库升级脚本 %s", name)
             await _apply_migration(db, version, name, statements)

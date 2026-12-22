@@ -14,6 +14,10 @@ from app.services.downloaders.base import BaseDownloader, DownloaderError, Torre
 ANIPLAY_CATEGORY = "aniplay"
 
 
+class SubmissionUncertain(DownloaderError):
+    """请求已发出，尚未确认下载器是否接收。"""
+
+
 class QBittorrentDownloader(BaseDownloader):
     name = "qbittorrent"
 
@@ -117,6 +121,9 @@ class QBittorrentDownloader(BaseDownloader):
                 )
                 resp = await client.post("/api/v2/torrents/add", data=data, files=files)
                 resp.raise_for_status()
+            except (httpx.ReadError, httpx.ReadTimeout, httpx.WriteTimeout, httpx.WriteError,
+                    httpx.RemoteProtocolError) as exc:
+                raise SubmissionUncertain("下载器未确认接收，已保留任务等待核对") from exc
             except httpx.HTTPError as exc:
                 raise DownloaderError(f"推送种子到 qBittorrent 失败：{exc.__class__.__name__}") from exc
 
@@ -136,9 +143,11 @@ class QBittorrentDownloader(BaseDownloader):
                 raise DownloaderError("qBittorrent 返回的任务数据格式不正确") from exc
 
         torrents: list[TorrentStatus] = []
-        for item in raw_list if isinstance(raw_list, list) else []:
-            if not isinstance(item, dict):
-                continue
+        if not isinstance(raw_list, list):
+            raise DownloaderError("qBittorrent 返回的任务列表格式不正确")
+        for item in raw_list:
+            if not isinstance(item, dict) or not item.get("hash"):
+                raise DownloaderError("qBittorrent 返回的任务信息不完整")
             torrents.append(
                 TorrentStatus(
                     gid=str(item.get("hash") or "").lower(),
@@ -150,6 +159,7 @@ class QBittorrentDownloader(BaseDownloader):
                     upspeed=int(item.get("upspeed") or 0),
                     save_path=str(item.get("save_path") or ""),
                     content_path=str(item.get("content_path") or ""),
+                    added_on=int(item.get("added_on") or 0),
                     category=str(item.get("category") or ""),
                 )
             )
@@ -162,7 +172,15 @@ class QBittorrentDownloader(BaseDownloader):
             try:
                 resp = await client.get("/api/v2/torrents/files", params={"hash": gid})
                 resp.raise_for_status()
-                return [str(item["name"]) for item in resp.json() if item.get("name")]
+                files = resp.json()
+                if not isinstance(files, list) or any(not isinstance(item, dict) for item in files):
+                    raise DownloaderError("下载器返回的文件清单格式错误")
+                selected = [item for item in files if item.get("priority", 1) != 0]
+                if any(not isinstance(item.get("name"), str) or not item["name"] for item in selected):
+                    raise DownloaderError("下载器返回的文件清单不完整")
+                if any(float(item.get("progress", 1)) < 1 for item in selected):
+                    raise DownloaderError("所选文件尚未全部完成")
+                return [item["name"] for item in selected]
             except (httpx.HTTPError, ValueError, KeyError, TypeError) as exc:
                 raise DownloaderError(f"查询种子文件列表失败：{exc.__class__.__name__}") from exc
 

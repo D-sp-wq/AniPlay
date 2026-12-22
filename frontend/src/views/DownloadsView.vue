@@ -1,15 +1,25 @@
 <!-- 下载管理页：实时查看 qBittorrent 下载进度与速度，支持暂停、继续、删种保留文件 -->
 <script setup>
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { useRoute } from 'vue-router'
 
 import {
   deleteDownload,
   getDownloads,
+  getPlayInfo,
   organizeDownload,
   pauseDownload,
   resumeDownload,
 } from '../api'
+import { openInPlayer } from '../utils/player'
 
+const route = useRoute()
+const attention = computed(() => route.query.attention === '1')
+const page = ref(1)
+const pageSize = 100
+const hasMore = ref(false)
+let requestId = 0
+let fetching = false
 const loading = ref(true)
 const error = ref('')
 const items = ref([])
@@ -22,17 +32,31 @@ const organizeMessage = ref('')
 let timerId = null
 
 async function fetchList({ silent = false } = {}) {
+  if (silent && fetching) return
+  fetching = true
+  const id = ++requestId
   if (!silent) loading.value = true
   error.value = ''
   try {
-    const res = await getDownloads()
+    const res = await getDownloads({
+      attention: attention.value, offset: (page.value - 1) * pageSize, limit: pageSize,
+    })
+    if (id !== requestId) return
+    if (!res.items.length && page.value > 1) {
+      page.value--
+      return
+    }
+    hasMore.value = res.has_more
     items.value = res.items
     qbConnected.value = res.qb_connected
     qbError.value = res.qb_error || ''
   } catch (e) {
-    error.value = e.message
+    if (id === requestId) error.value = e.message
   } finally {
-    loading.value = false
+    if (id === requestId) {
+      fetching = false
+      loading.value = false
+    }
   }
 }
 
@@ -93,6 +117,20 @@ async function handleResume(task) {
   }
 }
 
+async function handlePlay(task) {
+  busyId.value = task.id
+  error.value = ''
+  try {
+    const info = await getPlayInfo(task.id)
+    const result = await openInPlayer(info.stream_path)
+    if (result.copied) organizeMessage.value = result.label
+  } catch (e) {
+    error.value = e.message || '无法拉起播放器'
+  } finally {
+    busyId.value = null
+  }
+}
+
 async function handleOrganize(task) {
   busyId.value = task.id
   organizeMessage.value = ''
@@ -108,6 +146,9 @@ async function handleOrganize(task) {
 }
 
 async function handleDelete(task, deleteFiles = false) {
+  const history = task.organize_status === 'done'
+  const action = history ? '只删除历史记录，保留媒体库文件' : deleteFiles ? '从下载器移除任务并删除下载文件（无法撤销）' : '移除下载任务，保留文件'
+  if (!window.confirm(`${action}？\n${task.raw_title}`)) return
   busyId.value = task.id
   try {
     await deleteDownload(task.id, { deleteFiles })
@@ -134,6 +175,12 @@ function stopPolling() {
 }
 
 watch(autoRefresh, startPolling)
+watch(attention, () => { page.value = 1 })
+watch([page, attention], () => {
+  items.value = []
+  hasMore.value = false
+  fetchList()
+})
 
 onMounted(() => {
   fetchList()
@@ -176,10 +223,18 @@ onBeforeUnmount(stopPolling)
       </div>
     </div>
 
+    <nav class="flex flex-wrap items-center gap-4 text-sm">
+      <RouterLink :class="{ 'font-bold text-indigo-500': !attention }" to="/downloads">全部任务</RouterLink>
+      <RouterLink :class="{ 'font-bold text-indigo-500': attention }" to="/downloads?attention=1">待处理</RouterLink>
+      <button class="ml-auto disabled:opacity-40" :disabled="loading || page === 1" @click="page--">上一页</button>
+      <span>第 {{ page }} 页</span>
+      <button class="disabled:opacity-40" :disabled="loading || !hasMore" @click="page++">下一页</button>
+    </nav>
+
     <!-- 统计卡片 -->
     <div class="grid grid-cols-3 gap-3">
       <div class="rounded-xl border border-slate-200 bg-white p-3.5 dark:border-slate-800 dark:bg-slate-900">
-        <div class="text-xs text-slate-500 dark:text-slate-400">总任务</div>
+        <div class="text-xs text-slate-500 dark:text-slate-400">本页任务</div>
         <div class="mt-1 text-xl font-bold">{{ stats.total }}</div>
       </div>
       <div class="rounded-xl border border-slate-200 bg-white p-3.5 dark:border-slate-800 dark:bg-slate-900">
@@ -286,6 +341,15 @@ onBeforeUnmount(stopPolling)
 
           <div class="flex shrink-0 flex-wrap items-center gap-1.5">
             <button
+              v-if="task.status === 'completed' || task.status === 'organized'"
+              type="button"
+              :disabled="busyId === task.id"
+              class="rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-xs font-medium text-emerald-700 hover:bg-emerald-100 disabled:opacity-50 dark:border-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300"
+              @click="handlePlay(task)"
+            >
+              ▶ 播放
+            </button>
+            <button
               v-if="task.status === 'downloading'"
               type="button"
               :disabled="busyId === task.id"
@@ -325,9 +389,9 @@ onBeforeUnmount(stopPolling)
               type="button"
               :disabled="busyId === task.id"
               class="rounded-lg border border-rose-200 px-2.5 py-1 text-xs text-rose-600 hover:bg-rose-50 disabled:opacity-50 dark:border-rose-900/60 dark:text-rose-400 dark:hover:bg-rose-950/40"
-              @click="handleDelete(task, true)"
+              @click="handleDelete(task, task.organize_status !== 'done')"
             >
-              彻底删除
+              {{ task.organize_status === 'done' ? '删除历史记录' : '删种及下载文件' }}
             </button>
           </div>
         </div>

@@ -6,6 +6,7 @@
 
 import logging
 import sqlite3
+import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -39,7 +40,7 @@ def backup_database(db_path: Path, tag: str = "") -> Path | None:
         return None
     directory = backups_dir(db_path)
     stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
-    target = directory / f"aniplay-{stamp}{tag}.db"
+    target = directory / f"aniplay-{stamp}-{uuid.uuid4().hex}{tag}.db"
     part = target.with_suffix(".db.part")
     try:
         directory.mkdir(parents=True, exist_ok=True)

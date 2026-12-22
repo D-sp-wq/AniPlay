@@ -22,14 +22,20 @@ import {
   setActiveProfile,
 } from '../utils/profiles'
 import PasscodeSettings from '../components/PasscodeSettings.vue'
+import { PLAYER_OPTIONS, getPlayerPreference, setPlayerPreference } from '../utils/player'
 import { getTheme, setTheme } from '../utils/theme'
 
 const desktop = isDesktopApp()
 // 页面本身就是由后端（手机上的 AniPlay）提供的：连接地址就是当前网址，没有“选服务器”这回事
 const servedByBackend = ['http:', 'https:'].includes(window.location.protocol)
-const backendOrigin = window.location.origin
+const backendOrigin = window.aniplayDesktop?.remoteServerUrl || window.location.origin
 const serverUrlInput = ref(getStoredServerUrl())
 const theme = ref(getTheme())
+const externalPlayer = ref(getPlayerPreference())
+
+function selectExternalPlayer(playerId) {
+  externalPlayer.value = setPlayerPreference(playerId)
+}
 
 const testingServer = ref(false)
 const serverTestResult = ref(null)
@@ -542,6 +548,29 @@ onBeforeUnmount(() => {
                 : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200'
             "
             @click="selectTheme(opt.id)"
+          >
+            {{ opt.label }}
+          </button>
+        </div>
+      </div>
+      <div class="border-t border-slate-100 pt-4 dark:border-slate-800">
+        <span class="block text-sm font-medium text-slate-800 dark:text-slate-200">外部播放器（仅本机生效）</span>
+        <p class="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+          在番剧详情页或下载页点「▶ 播放」时，自动拉起选中的播放器直连原画流播放。
+        </p>
+        <div class="mt-2 flex flex-wrap gap-1.5">
+          <button
+            v-for="opt in PLAYER_OPTIONS"
+            :key="opt.id"
+            type="button"
+            class="rounded-lg border px-3 py-1.5 text-xs font-medium transition"
+            :class="
+              externalPlayer === opt.id
+                ? 'border-indigo-500 bg-indigo-50 text-indigo-700 dark:bg-indigo-950/70 dark:text-indigo-200'
+                : 'border-slate-200 text-slate-600 hover:border-slate-300 dark:border-slate-700 dark:text-slate-300 dark:hover:border-slate-500'
+            "
+            :title="opt.hint"
+            @click="selectExternalPlayer(opt.id)"
           >
             {{ opt.label }}
           </button>

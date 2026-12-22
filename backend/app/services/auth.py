@@ -112,6 +112,35 @@ class AuthManager:
             return False
         return hmac.compare_digest(expected, token)
 
+    def issue_play_token(self, task_id: int, ttl_seconds: int = 21600) -> str | None:
+        """为外部播放器签发短时效签名（只授权单个任务的视频流）。开放模式返回 None。"""
+        if self.disabled:
+            return None
+        secret = self._token_secret()
+        if secret is None:
+            return None
+        exp = int(time.time()) + max(60, int(ttl_seconds))
+        payload = f"aniplay-play-v1:{task_id}:{exp}".encode("utf-8")
+        sig = hmac.new(secret, payload, hashlib.sha256).hexdigest()
+        return f"{exp}.{sig}"
+
+    def verify_play_token(self, task_id: int, token: str | None) -> bool:
+        """校验短时效播放签名。"""
+        if self.disabled:
+            return True
+        secret = self._token_secret()
+        if secret is None or not token or "." not in token:
+            return False
+        exp_text, _, sig = token.partition(".")
+        if not exp_text.isdigit() or not sig:
+            return False
+        exp = int(exp_text)
+        if int(time.time()) > exp:
+            return False
+        payload = f"aniplay-play-v1:{task_id}:{exp}".encode("utf-8")
+        expected = hmac.new(secret, payload, hashlib.sha256).hexdigest()
+        return hmac.compare_digest(expected, sig)
+
     async def check_passcode(self, passcode: str) -> bool:
         if self._env_passcode is not None:
             return hmac.compare_digest(

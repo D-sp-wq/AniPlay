@@ -565,3 +565,207 @@ async def test_sync_never_marks_an_already_organized_task_failed(env):
     finally:
         await db.close()
     assert row(env, task_id)["status"] == "organized"
+
+
+def test_file_list_timeout_never_scans_other_downloads(env):
+    shared = env.dl / "shared"
+    shared.mkdir(parents=True)
+    mine = shared / "Show - 05.mkv"
+    other = shared / "Other - 06.mkv"
+    mine.write_bytes(b"mine")
+    other.write_bytes(b"other")
+    env.qb.torrents = [torrent(shared)]
+    tid = add_task(env, show_title="Show")
+
+    async def unavailable(gid):
+        raise DownloaderError("timeout")
+
+    async def recovered(gid):
+        return ["shared/Show - 05.mkv"]
+
+    url = f"/api/downloads/{tid}/organize"
+    env.qb.list_files = unavailable
+    assert env.client.post(url).json()["status"] == "failed"
+    assert not env.events and mine.exists() and other.exists()
+    env.qb.list_files = recovered
+    assert env.client.post(url).json()["status"] == "done"
+    assert not mine.exists() and other.read_bytes() == b"other"
+
+
+def test_history_cannot_control_readded_torrent(env):
+    tid = add_task(env, organize_status="done", status="organized")
+    env.qb.torrents = [torrent(make_download(env))]
+    url = f"/api/downloads/{tid}"
+    assert env.client.delete(url + "?delete_files=true").status_code == 409
+    assert env.client.delete(url).status_code == 200
+    assert env.events == [] and env.qb.torrents
+
+
+async def test_lost_response_is_reconciled(env):
+    from app.services.downloaders.qbittorrent import SubmissionUncertain
+
+    async def lost(*args, **kwargs):
+        env.qb.torrents = [torrent(make_download(env), progress=0.5, state="downloading")]
+        raise SubmissionUncertain("timeout")
+
+    env.qb.add_torrent = lost
+    body = {"raw_title": "X", "magnet_or_torrent": "magnet:?xt=urn:btih:" + HASH}
+    assert env.client.post("/api/downloads", json=body).status_code == 502
+    assert env.client.post("/api/downloads", json=body).status_code == 409
+    await organize_service.auto_organize_job(env.app)
+    assert row(env, 1)["progress"] == 0.5 and not row(env, 1)["error_message"]
+
+
+def test_missing_selected_file_blocks_removal(env):
+    batch = env.dl / "Batch"
+    batch.mkdir(parents=True)
+    video = batch / "X - 01.mkv"
+    video.touch()
+    env.qb.torrents = [torrent(batch)]
+    async def names(gid):
+        return ["Batch/X - 01.mkv", "Batch/X - 02.mkv"]
+    env.qb.list_files = names
+    tid = add_task(env, episode=None)
+    url = f"/api/downloads/{tid}/organize"
+    assert "02.mkv" in env.client.post(url).json()["message"]
+    assert not env.events and video.exists()
+    (batch / "X - 02.mkv").touch()
+    assert len(env.client.post(url).json()["moved"]) == 2
+
+
+async def test_missing_files_overrides_complete_progress(env):
+    video = make_download(env)
+    env.qb.torrents = [torrent(video, state="missingFiles")]
+    tid = add_task(env)
+    await organize_service.auto_organize_job(env.app)
+    assert row(env, tid)["status"] == "failed"
+    assert env.client.get("/api/downloads").json()["items"][0]["status"] == "failed"
+    env.qb.torrents = [torrent(video)]
+    await organize_service.auto_organize_job(env.app)
+    assert row(env, tid)["status"] == "organized"
+
+
+def test_batch_progress_counts_organized_videos(env):
+    batch = env.dl / "batch"
+    batch.mkdir(parents=True)
+    for num in (1, 2, 3):
+        (batch / f"X - {num:02d}.mkv").write_bytes(bytes([num]))
+    env.qb.torrents = [torrent(batch)]
+    tid = add_task(env, episode=None, raw_title="X 01-03", bangumi_id=5)
+    assert len(env.client.post(f"/api/downloads/{tid}/organize").json()["moved"]) == 3
+    result = env.client.get("/api/anime/5/progress").json()
+    assert [x["episode"] for x in result["episodes"]] == ["01", "02", "03"]
+    assert result["downloaded"] == 3
+    assert env.client.get("/api/anime/library").json()["items"][0]["downloaded_count"] == 3
+    with TestClient(create_app(env.app.state.settings)) as restarted:
+        assert restarted.get("/api/anime/5/progress").json()["downloaded"] == 3
+
+    url = f"/api/downloads/{tid}/play-info?episode=2"
+    info = env.client.get(url).json()
+    assert env.client.get(info["stream_path"]).content == bytes([2])
+    next(env.media.rglob("*E02.mkv")).unlink()
+    assert env.client.get(url).status_code == 404
+
+
+async def test_concurrent_push_has_one_winner(env, monkeypatch):
+    import asyncio
+    from app.database import connect
+    from app.services.settings_store import read_app_settings
+    barrier = asyncio.Barrier(2)
+
+    async def fetch(*args):
+        await barrier.wait()
+        return b"d4:infod4:name1:x6:pieces20:12345678901234567890ee"
+
+    async def add():
+        db = await connect(env.db)
+        try:
+            return await download_service.push_download(
+                db, await read_app_settings(db), http_client=object(),
+                raw_title="X", target="https://example.org/test.torrent")
+        finally:
+            await db.close()
+
+    monkeypatch.setattr(download_service, "fetch_torrent_file", fetch)
+    results = await asyncio.gather(add(), add(), return_exceptions=True)
+    assert sum(isinstance(x, download_service.DuplicateDownload) for x in results) == 1
+    assert len(env.events) == 1
+
+
+def test_invalid_template_rejected_before_save(env):
+    template = "{title} S{season:02d}E{episode:02d}"
+    assert env.client.put("/api/settings", json={"rename_template": template}).status_code == 422
+    assert env.client.get("/api/settings").json()["rename_template"] != template
+
+
+def test_legacy_back_part_recognizes_existing_middle(env):
+    add_task(env, show_title="X", episode="中篇", info_hash="b"*40, external_gid="b"*40)
+    tid = add_task(env, show_title="X", episode="后篇")
+    env.qb.torrents = [torrent(make_download(env, "X 后篇.mkv"))]
+    assert "S01E03" in env.client.post(f"/api/downloads/{tid}/organize").json()["moved"][0]
+
+
+def test_unknown_magnet_rejected_and_file_hash_from_payload(env):
+    import hashlib
+    response = env.client.post("/api/downloads", json={
+        "raw_title":"x", "magnet_or_torrent":"magnet:?xt=urn:btih:bad"})
+    assert response.status_code == 422 and not env.events
+    info = b"d4:name1:x6:pieces20:12345678901234567890e"
+    data = b"d7:comment4:info4:info" + info + b"e"
+    assert download_service.torrent_info_hash(data) == hashlib.sha1(info).hexdigest()
+    with pytest.raises(download_service.InvalidDownloadTarget):
+        download_service.torrent_info_hash(b"d4:infodee")
+
+
+async def test_paused_missing_and_offline_are_distinct(env):
+    tid = add_task(env, status="paused", created_at="2025-01-01 00:00:00")
+    env.qb.unreachable = True
+    await organize_service.auto_organize_job(env.app)
+    assert row(env, tid)["status"] == "paused"
+    env.qb.unreachable = False
+    await organize_service.auto_organize_job(env.app)
+    assert env.client.get("/api/downloads").json()["items"][0]["status"] == "paused"
+    await organize_service.auto_organize_job(env.app)
+    assert row(env, tid)["status"] == "failed"
+    assert env.client.get("/api/downloads").json()["items"][0]["status"] == "failed"
+
+
+def test_attention_finds_failures_beyond_default_page(env):
+    sql = "INSERT INTO download_tasks (raw_title, magnet_or_torrent, status) VALUES (?, 'url', ?)"
+    with sqlite3.connect(env.db) as db:
+        db.execute(sql, ("old", "failed"))
+        db.executemany(sql, [("new", "organized")] * 300)
+    page = env.client.get("/api/downloads").json()
+    assert page["has_more"] and len(page["items"]) == 300
+    for query in ("offset=300", "attention=1"):
+        result = env.client.get("/api/downloads?" + query).json()
+        assert [i["raw_title"] for i in result["items"]] == ["old"]
+        assert not result["has_more"]
+
+
+async def test_file_deletion_requires_observed_instance(env):
+    import time
+
+    tid = add_task(env)
+    url = f"/api/downloads/{tid}?delete_files=true"
+    live = torrent(make_download(env), state="downloading", progress=0.3)
+    live.added_on = int(time.time())
+    env.qb.torrents = [live]
+    assert env.client.delete(url).status_code == 409
+    await organize_service.auto_organize_job(env.app)
+    env.qb.torrents = [live.model_copy(update={"added_on": live.added_on + 1})]
+    await organize_service.auto_organize_job(env.app)
+    assert env.client.delete(url).status_code == 409
+    assert not env.events
+    env.qb.torrents = [live]
+    assert env.client.delete(url).status_code == 200
+    assert env.events == [("delete", HASH, True)]
+
+
+def test_old_journal_does_not_remove_live_torrent(env):
+    video = make_download(env)
+    env.qb.torrents = [torrent(video)]
+    tid = add_task(env, organize_plan='{"moves":[],"skipped":[]}')
+    result = env.client.post(f"/api/downloads/{tid}/organize").json()
+    assert result["status"] == "failed" and "手动核对" in result["message"]
+    assert not env.events and video.exists()

@@ -150,12 +150,50 @@ def test_no_video_files_is_an_error(tmp_path):
         build_plan(folder, media, "Show", 1)
 
 
-def test_unknown_episode_in_single_file_is_an_error(tmp_path):
+def test_single_movie_without_episode_organizes_as_episode_one(tmp_path):
     media = tmp_path / "Anime"
-    src = touch(tmp_path / "dl" / "[G] Some Movie [1080p].mkv")
+    src1 = touch(tmp_path / "dl1" / "[Prejudice-Studio] 剧场版「BanG Dream! Ave Mujica prima aurora」[Movie][Bilibili 1080P].mp4")
+    plan1 = build_plan(src1, media, "BanG Dream! Ave Mujica prima aurora", 1)
+    assert len(plan1.moves) == 1
+    assert plan1.moves[0].dst.name == "BanG Dream! Ave Mujica prima aurora - S01E01.mp4"
+
+    src2 = touch(tmp_path / "dl2" / "[G] Some Movie [1080p].mkv")
+    plan2 = build_plan(src2, media, "Some Movie", 1)
+    assert len(plan2.moves) == 1
+    assert plan2.moves[0].dst.name == "Some Movie - S01E01.mkv"
+
+
+def test_multi_part_episodes_organize_in_order(tmp_path):
+    media = tmp_path / "Anime"
+    folder = tmp_path / "dl"
+    touch(folder / "[G] Show 前篇 [1080p].mkv")
+    touch(folder / "[G] Show 后篇 [1080p].mkv")
+    plan = build_plan(folder, media, "Show", 1)
+    assert sorted(m.dst.name for m in plan.moves) == [
+        "Show - S01E01.mkv",
+        "Show - S01E02.mkv",
+    ]
+
+    folder2 = tmp_path / "dl2"
+    touch(folder2 / "[G] Show Part 1 [1080p].mkv")
+    touch(folder2 / "[G] Show Part 2 [1080p].mkv")
+    plan2 = build_plan(folder2, media, "Show", 1)
+    assert sorted(m.dst.name for m in plan2.moves) == [
+        "Show - S01E01.mkv",
+        "Show - S01E02.mkv",
+    ]
+
+
+def test_unknown_episode_extra_video_is_still_an_error(tmp_path):
+    media = tmp_path / "Anime"
+    src = touch(tmp_path / "dl" / "[G] Show NCOP [1080p].mkv")
 
     with pytest.raises(OrganizeError, match="无法识别集数"):
-        build_plan(src, media, "Some Movie", 1)
+        build_plan(src, media, "Show", 1)
+
+    src_plain = touch(tmp_path / "dl2" / "[G] Random Clip [1080p].mkv")
+    with pytest.raises(OrganizeError, match="无法识别集数"):
+        build_plan(src_plain, media, "Some Show", 1)
 
 
 def test_missing_source_is_an_error(tmp_path):
@@ -307,3 +345,59 @@ def test_only_files_keeps_other_downloads_in_the_same_folder_untouched(tmp_path)
     plan = build_plan(dl, media, "Show", 1, only_files=[mine], download_dir=dl)
     execute_plan(plan)
     assert other.exists() and not mine.exists()
+
+
+def test_equal_size_different_bytes_survive(tmp_path):
+    src = touch(tmp_path / "X - 01.mkv", b"NEW")
+    dst = touch(tmp_path / "media/X/Season 01/X - S01E01.mkv", b"OLD")
+    for _ in range(2):
+        with pytest.raises(OrganizeError):
+            build_plan(src, tmp_path / "media", "X", 1)
+        with pytest.raises(OrganizeError):
+            move_file(src, dst)
+    assert (src.read_bytes(), dst.read_bytes()) == (b"NEW", b"OLD")
+
+
+def test_replay_refuses_replaced_source_or_destination(tmp_path):
+    src = touch(tmp_path / "X - 01.mkv", b"AAA")
+    plan = organizer.Plan.from_json(build_plan(src, tmp_path / "media", "X", 1).to_json())
+    src.write_bytes(b"BBB")
+    with pytest.raises(OrganizeError):
+        execute_plan(plan)
+    assert src.read_bytes() == b"BBB"
+    src.unlink()
+    dst = touch(plan.moves[0].dst, b"CCC")
+    with pytest.raises(OrganizeError):
+        execute_plan(plan)
+    assert dst.read_bytes() == b"CCC"
+
+
+def test_subtitle_stem_boundary(tmp_path):
+    files = [touch(tmp_path / name) for name in ("X - 1.mkv","X - 10.mkv","X - 11.mkv","X - 10.zh.ass","X - 11.en.srt")]
+    for order in (files, files[::-1]):
+        plan = build_plan(tmp_path, tmp_path.parent / "media", "X", 1, only_files=order)
+        assert {m.dst.name for m in plan.moves if m.kind=="subtitle"} == {
+            "X - S01E10.zh.ass", "X - S01E11.en.srt"}
+
+
+@pytest.mark.parametrize("title", ["A"*120, "很长的番名"*50, "あ"*120])
+def test_long_name_keeps_episode_numbers(tmp_path, title):
+    folder = tmp_path / "dl"
+    for n in ("01","02"):
+        touch(folder / f"X - {n}.mkv")
+        touch(folder / f"X - {n}.zh.ass")
+    done = execute_plan(build_plan(folder, tmp_path / "media", title, 1))
+    assert len(set(done)) == 4
+    assert all(len(x.name.encode()) <= 255 and "S01E0" in x.name for x in done)
+
+
+def test_cross_device_same_size_corruption_keeps_original(tmp_path, monkeypatch):
+    _force_cross_device(monkeypatch)
+    src = touch(tmp_path / "original.mkv", b"aaa")
+    dst = tmp_path / "out" / "video.mkv"
+    existing = touch(dst.with_name(dst.name + organizer._PART_SUFFIX), b"previous")
+    monkeypatch.setattr(organizer.shutil, "copy2", lambda src, part: Path(part).write_bytes(b"bbb"))
+    with pytest.raises(OrganizeError):
+        move_file(src, dst)
+    assert src.read_bytes() == b"aaa" and not dst.exists()
+    assert existing.read_bytes() == b"previous"

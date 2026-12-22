@@ -3,18 +3,26 @@
 做三件事：按 info_hash 去重、把种子推给 qBittorrent、在数据库里记一条下载任务。
 """
 
+import asyncio
+import hashlib
+from urllib.parse import parse_qs, urlsplit
 from datetime import datetime, timedelta, timezone
 import aiosqlite
 import httpx
 
 from app.services.downloaders import DownloaderError, QBittorrentDownloader, TorrentRejected
+from app.services.downloaders.qbittorrent import SubmissionUncertain
 from app.services.settings_store import AppSettingsInternal
 from app.services.net_safety import UnsafeUrl, ensure_public_http_url
-from app.services.sources.base import extract_info_hash, normalize_info_hash
+from app.services.sources.base import normalize_info_hash
 
 
 class InvalidDownloadTarget(ValueError):
     """推送的链接或哈希格式不对，message 可直接显示给用户。"""
+
+
+class SubscriptionChanged(Exception):
+    """检查期间订阅已暂停或规则有变化。"""
 
 
 class DuplicateDownload(Exception):
@@ -89,6 +97,57 @@ def validate_target(target: str) -> str:
     raise InvalidDownloadTarget("下载链接必须是 magnet 磁力链接或 http(s) 种子地址")
 
 
+def torrent_info_hash(data: bytes) -> str:
+    """只读取 bencode 边界，按原始 info 字节计算种子标识，不重新编码。"""
+    def string_at(pos: int) -> tuple[bytes, int]:
+        colon = data.index(b":", pos, pos + 10)
+        length = data[pos:colon]
+        if not length.isdigit():
+            raise ValueError
+        end = colon + 1 + int(length)
+        if end > len(data):
+            raise ValueError
+        return data[colon + 1:end], end
+
+    def skip(pos: int, depth: int = 0) -> int:
+        if depth > 64:
+            raise ValueError
+        token = data[pos:pos + 1]
+        if token == b"i":
+            return data.index(b"e", pos + 1) + 1
+        if token in (b"d", b"l"):
+            pos += 1
+            while data[pos] != ord("e"):
+                pos = skip(pos, depth + 1)
+            return pos + 1
+        return string_at(pos)[1]
+
+    try:
+        if not data.startswith(b"d"):
+            raise ValueError
+        pos = 1
+        while data[pos] != ord("e"):
+            key, pos = string_at(pos)
+            end = skip(pos)
+            if key == b"info" and data[pos:pos+1] == b"d":
+                fields = set()
+                cursor = pos + 1
+                while cursor < end - 1:
+                    field, cursor = string_at(cursor)
+                    fields.add(field)
+                    cursor = skip(cursor)
+                info = data[pos:end]
+                if b"pieces" in fields:
+                    return hashlib.sha1(info, usedforsecurity=False).hexdigest()
+                if b"file tree" in fields and b"meta version" in fields:
+                    return hashlib.sha256(info).hexdigest()[:40]
+                break
+            pos = end
+    except (ValueError, IndexError):
+        pass
+    raise InvalidDownloadTarget("无法读取种子标识，未提交下载")
+
+
 async def push_download(
     db: aiosqlite.Connection,
     app_settings: AppSettingsInternal,
@@ -102,28 +161,38 @@ async def push_download(
     subscription_id: int | None = None,
     show_title: str | None = None,
     season: int | None = None,
+    revision: int | None = None,
 ) -> int:
     """推送下载并记录任务，返回任务 id。
 
-    已经下过返回 DuplicateDownload；qBittorrent 出错时抛出 DownloaderError（此时不会写数据库）。
+    已经下过返回 DuplicateDownload。确认拒绝时撤销记录，提交结果不明时保留记录等待同步。
     """
     target = validate_target(target)
-    if info_hash and info_hash.strip():
-        resolved_hash = normalize_info_hash(info_hash)
-        if resolved_hash is None:
-            raise InvalidDownloadTarget("info_hash 必须是 40 位十六进制（或 32 位 base32）")
+    supplied = normalize_info_hash(info_hash)
+    if info_hash and not supplied:
+        raise InvalidDownloadTarget("info_hash 必须是 40 位十六进制（或 32 位 base32）")
+    torrent_file = None
+    if target.lower().startswith("magnet:"):
+        xt = parse_qs(urlsplit(target).query).get("xt", [])
+        resolved_hash = next((normalize_info_hash(v[9:]) for v in xt if v.lower().startswith("urn:btih:")), None)
     else:
-        resolved_hash = extract_info_hash(magnet=target, torrent_url=target)
-    if resolved_hash:
-        async with db.execute(
-            "SELECT id FROM download_tasks WHERE info_hash = ?", (resolved_hash,)
-        ) as cursor:
-            if await cursor.fetchone() is not None:
-                raise DuplicateDownload(resolved_hash)
-
-    torrent_file: bytes | None = None
-    if http_client is not None and target.lower().startswith(("http://", "https://")):
+        if http_client is None:
+            raise InvalidDownloadTarget("需要先获取种子文件")
         torrent_file = await fetch_torrent_file(http_client, target)
+        resolved_hash = torrent_info_hash(torrent_file)
+    if not resolved_hash or (supplied and supplied != resolved_hash):
+        raise InvalidDownloadTarget("下载链接缺少有效标识或与资源不匹配")
+
+    if revision is not None:
+        # 拉取种子文件可能很慢，在写任务前重新确认。
+        await db.execute("BEGIN IMMEDIATE")
+        async with db.execute(
+            "SELECT 1 FROM subscriptions WHERE id=? AND enabled=1 AND revision=?",
+            (subscription_id, revision),
+        ) as cur:
+            if await cur.fetchone() is None:
+                await db.rollback()
+                raise SubscriptionChanged
 
     # 先记下任务再交给下载器：万一中途崩溃，留下的是“没有种子的记录”（页面会提示失败），
     # 而不是“没人管的种子”（永远不会被整理）。下载器拒绝或出错时把记录撤掉。
@@ -135,6 +204,7 @@ async def push_download(
             show_title, season
         )
         VALUES (?, ?, ?, ?, ?, ?, 'qbittorrent', ?, 'downloading', ?, ?)
+        ON CONFLICT(info_hash) DO NOTHING
         """,
         (
             subscription_id,
@@ -148,6 +218,9 @@ async def push_download(
             season,
         ),
     )
+    if cursor.rowcount == 0:
+        await db.rollback()
+        raise DuplicateDownload(resolved_hash)
     task_id = cursor.lastrowid
     await db.commit()
     try:
@@ -157,7 +230,13 @@ async def push_download(
             upload_limit_kbps=app_settings.upload_limit_kbps,
             torrent_file=torrent_file,
         )
-    except BaseException:
+    except (SubmissionUncertain, asyncio.CancelledError, TimeoutError):
+        # 保留 hash，让下一次同步查询下载器。明确拒绝才撤销任务。
+        await db.execute("UPDATE download_tasks SET error_message=? WHERE id=?",
+                         ("等待下载器确认接收", task_id))
+        await db.commit()
+        raise
+    except DownloaderError:
         await db.execute("DELETE FROM download_tasks WHERE id = ?", (task_id,))
         await db.commit()
         raise
@@ -169,12 +248,12 @@ async def push_download(
 
 def map_qb_state(qb_state: str, progress: float) -> str:
     lowered = qb_state.lower()
+    if lowered in ("error", "missingfiles", "unknown"):
+        return "failed"
     if progress >= 1.0 or lowered in ("uploading", "stalledup", "queuedup", "forcedup", "pausedup", "stoppedup"):
         return "completed"
     if lowered in ("pauseddl", "stoppeddl"):
         return "paused"
-    if lowered in ("error", "missingfiles"):
-        return "failed"
     return "downloading"
 
 
@@ -207,20 +286,27 @@ async def sync_task_states(db, rows, torrents) -> None:
             await db.execute(
                 """
                 UPDATE download_tasks
-                SET status = ?, progress = ?, error_message = ?,
+                SET status = ?, progress = ?, error_message = ?, missing_count = 0,
+                    qb_added_on = COALESCE(qb_added_on,
+                        CASE WHEN ? > 0 AND ABS(? - CAST(strftime('%s',created_at) AS INTEGER)) <= 60
+                             THEN ? END),
                     size_bytes = CASE WHEN ? > 0 THEN ? ELSE size_bytes END
                 WHERE id = ? AND organize_status = 'pending'
                 """,
-                (status, live.progress, message, live.size_bytes, live.size_bytes, row["id"]),
+                (status, live.progress, message, live.added_on, live.added_on, live.added_on,
+                 live.size_bytes, live.size_bytes, row["id"]),
             )
         elif (
-            row["status"] == "downloading"
+            row["status"] in ("downloading", "paused")
             and not row["organize_plan"]
             and is_stale(row["created_at"])
         ):
             await db.execute(
-                "UPDATE download_tasks SET status = 'failed', error_message = ? "
-                "WHERE id = ? AND status = 'downloading' AND organize_status = 'pending' AND organize_plan IS NULL",
+                """UPDATE download_tasks SET missing_count = missing_count + 1,
+                       status = CASE WHEN status='paused' AND missing_count=0 THEN status ELSE 'failed' END,
+                       error_message = CASE WHEN status='paused' AND missing_count=0 THEN error_message ELSE ? END
+                   WHERE id = ? AND status IN ('downloading', 'paused')
+                     AND organize_status = 'pending' AND organize_plan IS NULL""",
                 (STALE_MESSAGE, row["id"]),
             )
     await db.commit()

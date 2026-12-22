@@ -1,9 +1,10 @@
 <!-- 番剧详情页：展示番剧信息、一键追番订阅，并按集挑选下载（EpisodePicker） -->
 <script setup>
-import { ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 
 import EpisodePicker from '../components/EpisodePicker.vue'
+import { isMovieEntry } from '../utils/episodes'
 import {
   checkSubscription,
   createSubscription,
@@ -31,8 +32,34 @@ const refreshing = ref(false)
 const error = ref('')
 const refreshError = ref('')
 const imageFailed = ref(false)
+// 点击中文标题 / 简介时切换日文原文
+const showJpTitle = ref(false)
+const showJpSummary = ref(false)
 // 从卡片点进来时带的标题和封面，详情数据到之前先显示，不让用户对着空白等
 const preview = ref(null)
+
+const SUMMARY_ORIG_SPLIT_RE = /(?:\r?\n)+\s*(?:\[简介原文\]|【简介原文】|\[原文\]|【原文】|简介原文[:：]?)\s*(?:\r?\n)*/
+
+const summaryParts = computed(() => {
+  const raw = detail.value?.summary || ''
+  if (!raw) return { zh: '', jp: '' }
+  const match = SUMMARY_ORIG_SPLIT_RE.exec(raw)
+  if (!match) return { zh: raw.trim(), jp: '' }
+  const zh = raw.slice(0, match.index).trim()
+  const jp = raw.slice(match.index + match[0].length).trim()
+  return { zh: zh || raw.trim(), jp: zh ? jp : '' }
+})
+
+const hasAltTitle = computed(() => Boolean(detail.value?.name && detail.value.name !== detail.value.title))
+
+const isMovie = computed(() => {
+  if (!detail.value) return false
+  return isMovieEntry({
+    title: detail.value.title || detail.value.name || '',
+    totalEpisodes: detail.value.eps || detail.value.total_episodes || 0,
+    tags: detail.value.tags || [],
+  })
+})
 
 // 订阅状态
 const subscription = ref(null)
@@ -86,12 +113,18 @@ const resourceWarnings = ref([])
 const resources = ref([])
 const pendingSources = ref([]) // 还在查的资源站（已经有结果显示时，提示"正在从 Mikan 补充…"）
 
-async function loadSubscriptionState(bangumiId) {
+// 每次加载详情加一；旧请求回来时如果已经换了番，就不再改界面
+let detailSeq = 0
+const subscriptionReady = ref(false) // 订阅状态确认前不能点追番、也不显示选集，免得动到上一部番
+
+async function loadSubscriptionState(bangumiId, seq) {
   try {
     const list = await getSubscriptions()
+    if (seq !== detailSeq) return
+    subscriptionReady.value = true
     subscription.value = list.find((s) => s.bangumi_id === Number(bangumiId)) || null
   } catch {
-    subscription.value = null
+    if (seq === detailSeq) subMessage.value = "无法读取订阅，请刷新重试"
   }
 }
 
@@ -156,9 +189,6 @@ async function runResourceSearch({ refresh = false } = {}) {
 
 // 追番规则默认值是按哪个标题猜的；同一个标题不重复覆盖（免得冲掉正在填的规则）
 let rulesTitle = ''
-// 每次加载详情加一；旧请求回来时如果已经换了番，就不再改界面
-let detailSeq = 0
-
 // 番剧信息到了以后要做的事：填好检索关键词和追番规则的默认值
 function applyDetail(data) {
   detail.value = data
@@ -177,17 +207,23 @@ async function loadDetail(id, { refresh = false } = {}) {
   if (!id) return
   const memoKey = `detail:${id}`
   const seq = ++detailSeq
+  refresh = refresh && Boolean(detail.value)
   if (refresh && detail.value) {
     refreshing.value = true
     refreshError.value = ''
   } else {
     loading.value = true
     detail.value = null
+    subscription.value = null
+    subscriptionReady.value = false
+    subBusy.value = false
     error.value = ''
     const fromCard = window.history.state?.anime
     preview.value = fromCard && String(fromCard.id) === String(id) ? fromCard : null
     refreshError.value = ''
     imageFailed.value = false
+    showJpTitle.value = false
+    showJpSummary.value = false
     resources.value = []
     resourceQuery.value = ''
     rulesTitle = ''
@@ -199,7 +235,7 @@ async function loadDetail(id, { refresh = false } = {}) {
     subMessage.value = ''
     showRules.value = false
     // 订阅状态只需要番剧编号，不用等番剧信息
-    loadSubscriptionState(id)
+    loadSubscriptionState(id, seq)
 
     // 这次打开网页后看过这部番：先把上次的信息显示出来，下面再到后端拿最新的
     const cached = peek(memoKey)
@@ -216,6 +252,8 @@ async function loadDetail(id, { refresh = false } = {}) {
   try {
     const data = remember(memoKey, await getAnimeDetail(id, { refresh }))
     if (seq !== detailSeq) return // 已经换到别的番了
+    // 点"刷新信息"时，上次没读到订阅状态就再读一次
+    if (refresh && !subscriptionReady.value) loadSubscriptionState(id, seq)
     if (refresh) {
       detail.value = data
     } else {
@@ -238,17 +276,20 @@ async function loadDetail(id, { refresh = false } = {}) {
 }
 
 async function toggleSubscription() {
-  if (!detail.value || subBusy.value) return
+  if (!detail.value || subBusy.value || !subscriptionReady.value) return
+  if (subscription.value && subscription.value.bangumi_id !== detail.value.id) return
+  const subject = detail.value.id
   subBusy.value = true
   subMessage.value = ''
   try {
     if (subscription.value) {
       await deleteSubscription(subscription.value.id)
+      if (subject !== detail.value?.id) return
       subscription.value = null
       subMessage.value = '已取消追番'
     } else {
       const rules = subRules.value
-      subscription.value = await createSubscription({
+      const created = await createSubscription({
         bangumi_id: detail.value.id,
         title: detail.value.title,
         poster_url: detail.value.cover_large || detail.value.cover,
@@ -257,26 +298,27 @@ async function toggleSubscription() {
         max_episode: detail.value.eps || detail.value.total_episodes || 0,
         episode_offset: Math.max(0, Math.floor(Number(rules.episode_offset)) || 0),
         search_keyword: rules.search_keyword,
-        // 规则没填时，沿用下面资源列表里点选的字幕组 / 清晰度
-        subgroup_filter: rules.subgroup_filter || selectedSubgroup.value,
-        resolution_filter: rules.resolution_filter || selectedResolution.value,
+        subgroup_filter: rules.subgroup_filter,
+        resolution_filter: rules.resolution_filter,
         include_keywords: rules.include_keywords,
         exclude_keywords: rules.exclude_keywords,
       })
+      if (subject !== detail.value?.id) return
+      subscription.value = created
       showRules.value = false
       subMessage.value = '已加入追番列表，正在检查资源…'
       // 马上检查一次：符合规则的最新一集会自动开始下载，之后每集自动下载
       try {
         const result = await checkSubscription(subscription.value.id)
-        subMessage.value = `已加入追番列表。${result.message}`
+        if (subject === detail.value?.id) subMessage.value = `已加入追番列表。${result.message}`
       } catch (e) {
-        subMessage.value = `已加入追番列表，但检查失败：${e.message}（稍后会自动重试）`
+        if (subject === detail.value?.id) subMessage.value = `已加入追番列表，但检查失败：${e.message}（稍后会自动重试）`
       }
     }
   } catch (e) {
-    subMessage.value = e.message
+    if (subject === detail.value?.id) subMessage.value = e.message
   } finally {
-    subBusy.value = false
+    if (subject === detail.value?.id) subBusy.value = false
   }
 }
 
@@ -349,10 +391,10 @@ watch(
       v-if="loading"
       class="rounded-2xl border border-slate-200 bg-white p-6 dark:border-slate-800 dark:bg-slate-900"
     >
-      <div class="flex flex-col gap-6 sm:flex-row">
+      <div class="flex flex-col gap-6 sm:flex-row sm:items-start">
         <!-- 从卡片点进来时，先用卡片上已经加载好的封面和标题顶上 -->
         <div
-          class="mx-auto aspect-[3/4] w-44 shrink-0 overflow-hidden rounded-xl bg-slate-200 dark:bg-slate-800 sm:mx-0 sm:w-52"
+          class="mx-auto aspect-[3/4] w-44 shrink-0 self-start overflow-hidden rounded-xl bg-slate-200 dark:bg-slate-800 sm:mx-0 sm:w-52"
           :class="{ 'animate-pulse': !preview?.cover }"
         >
           <img
@@ -368,12 +410,6 @@ watch(
             <h1 class="text-xl font-bold leading-snug text-slate-900 dark:text-slate-100 sm:text-2xl">
               {{ preview.title }}
             </h1>
-            <p
-              v-if="preview.name && preview.name !== preview.title"
-              class="text-sm text-slate-500 dark:text-slate-400"
-            >
-              {{ preview.name }}
-            </p>
           </template>
           <template v-else>
             <div class="h-7 w-2/3 animate-pulse rounded bg-slate-200 dark:bg-slate-800" />
@@ -404,9 +440,9 @@ watch(
       <section
         class="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs dark:border-slate-800 dark:bg-slate-900 sm:p-6"
       >
-        <div class="flex flex-col gap-6 sm:flex-row">
+        <div class="flex flex-col gap-6 sm:flex-row sm:items-start">
           <div
-            class="mx-auto aspect-[3/4] w-44 shrink-0 overflow-hidden rounded-xl bg-slate-100 dark:bg-slate-800 sm:mx-0 sm:w-52"
+            class="mx-auto aspect-[3/4] w-44 shrink-0 self-start overflow-hidden rounded-xl bg-slate-100 dark:bg-slate-800 sm:mx-0 sm:w-52"
           >
             <img
               v-if="(detail.cover_large || detail.cover) && !imageFailed"
@@ -427,21 +463,20 @@ watch(
           <div class="min-w-0 flex-1 space-y-4">
             <div class="flex flex-wrap items-start justify-between gap-3">
               <div>
-                <h1 class="text-xl font-bold leading-snug text-slate-900 dark:text-slate-100 sm:text-2xl">
-                  {{ detail.title }}
-                </h1>
-                <p
-                  v-if="detail.name && detail.name !== detail.title"
-                  class="mt-1 text-sm text-slate-500 dark:text-slate-400"
+                <h1
+                  class="text-xl font-bold leading-snug text-slate-900 dark:text-slate-100 sm:text-2xl"
+                  :class="hasAltTitle ? 'cursor-pointer select-none transition hover:text-indigo-600 dark:hover:text-indigo-400' : ''"
+                  :title="hasAltTitle ? '点击切换日文原名 / 中文名' : ''"
+                  @click="hasAltTitle && (showJpTitle = !showJpTitle)"
                 >
-                  {{ detail.name }}
-                </p>
+                  {{ showJpTitle && hasAltTitle ? detail.name : detail.title }}
+                </h1>
               </div>
 
               <div class="flex flex-wrap items-center gap-2">
                 <button
                   type="button"
-                  :disabled="subBusy"
+                  :disabled="subBusy || !subscriptionReady"
                   class="inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-sm font-medium transition disabled:opacity-60"
                   :class="
                     subscription
@@ -588,12 +623,24 @@ watch(
               </RouterLink>
             </div>
 
-            <p
-              v-if="detail.summary"
-              class="whitespace-pre-line text-sm leading-relaxed text-slate-600 dark:text-slate-300"
-            >
-              {{ detail.summary }}
-            </p>
+            <div v-if="summaryParts.zh" class="space-y-1.5">
+              <p
+                class="whitespace-pre-line text-sm leading-relaxed text-slate-600 dark:text-slate-300"
+                :class="summaryParts.jp ? 'cursor-pointer transition hover:text-slate-900 dark:hover:text-slate-100' : ''"
+                :title="summaryParts.jp ? '点击切换中文简介 / 日文原文' : ''"
+                @click="summaryParts.jp && (showJpSummary = !showJpSummary)"
+              >
+                {{ showJpSummary && summaryParts.jp ? summaryParts.jp : summaryParts.zh }}
+              </p>
+              <button
+                v-if="summaryParts.jp"
+                type="button"
+                class="text-xs text-slate-400 transition hover:text-indigo-600 dark:text-slate-500 dark:hover:text-indigo-400"
+                @click="showJpSummary = !showJpSummary"
+              >
+                {{ showJpSummary ? '当前显示日文原文 · 点击切回中文' : '点击简介可切换日文原文' }}
+              </button>
+            </div>
             <p v-else class="text-sm text-slate-400 dark:text-slate-500">暂无简介</p>
           </div>
         </div>
@@ -604,7 +651,9 @@ watch(
         class="space-y-4 rounded-2xl border border-slate-200 bg-white p-5 shadow-xs dark:border-slate-800 dark:bg-slate-900 sm:p-6"
       >
         <div class="flex flex-wrap items-center justify-between gap-3">
-          <h2 class="text-base font-bold text-slate-900 dark:text-slate-100">选集下载</h2>
+          <h2 class="text-base font-bold text-slate-900 dark:text-slate-100">
+            {{ isMovie ? '资源下载' : '选集下载' }}
+          </h2>
           <RouterLink to="/downloads" class="text-xs font-medium text-indigo-600 hover:underline dark:text-indigo-400">
             下载管理 →
           </RouterLink>
@@ -625,14 +674,19 @@ watch(
           正在从 {{ pendingSources.map((s) => SOURCE_LABELS[s] || s).join('、') }} 补充更多资源…
         </p>
 
+        <p v-if="!subscriptionReady" class="text-sm text-slate-500">{{ subMessage || '正在核对订阅与季度…' }}</p>
         <EpisodePicker
+          v-else
           :key="detail.id"
           :bangumi-id="detail.id"
           :show-title="detail.title"
           :total-episodes="detail.eps || detail.total_episodes || 0"
+          :tags="detail.tags || []"
           :resources="resources"
           :loading="resourceLoading"
           :error="resourceError"
+          :season="subscription?.season || subRules.season || 1"
+          :offset="subscription?.episode_offset || 0"
           :subscription-id="subscription?.id ?? null"
         />
 
