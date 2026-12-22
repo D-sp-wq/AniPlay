@@ -23,6 +23,7 @@ from fastapi import FastAPI
 from app.database import connect
 from app.services.cache import read_cache, utc_now, write_cache
 from app.services.sources import ResourceSearchResponse, search_resources
+from app.services.subject_matching import wide_keyword
 
 logger = logging.getLogger("aniplay.warmup")
 
@@ -35,6 +36,7 @@ STORE_KEY_PREFIX = "resources:v1"
 # 预检索要和详情页的请求参数一致，才能命中同一条缓存（前端：Mikan 和动漫花园分开查，各最多 50 条）
 WARM_SOURCES = ("dmhy", "mikan")
 WARM_LIMIT = 50
+DEEP_LIMIT = 500  # 要往更早的资源里找时，一次最多取多少条
 WARM_MAX_TITLES = 15  # 每轮最多预检索几部番，避免给资源站和手机太大压力
 WARM_RECENT_DAYS = 30  # "最近下载过"指 30 天内
 WARM_GAP_SECONDS = 2.0  # 两次检索之间歇一下，对资源站礼貌一点
@@ -201,23 +203,26 @@ async def warmup_job(app: FastAPI) -> None:
         return
     client = app.state.http_client
     warmed = 0
-    jobs = [(title, source) for title in titles for source in WARM_SOURCES]
-    for index, (title, source) in enumerate(jobs):
+    keywords = [(title, WARM_LIMIT) for title in titles]
+    # 详情页会用去掉“第二赛段”之类后缀的片名多搜一次，也先查好
+    keywords += [(wide, DEEP_LIMIT) for wide in dict.fromkeys(map(wide_keyword, titles)) if wide]
+    jobs = [(keyword, limit, source) for keyword, limit in keywords for source in WARM_SOURCES]
+    for index, (keyword, limit, source) in enumerate(jobs):
         if index:
             await asyncio.sleep(WARM_GAP_SECONDS)
         try:
             result = await cached_search(
                 app,
                 client,
-                keyword=title,
+                keyword=keyword,
                 source=source,
-                limit=WARM_LIMIT,
+                limit=limit,
                 refresh=True,
                 ttl_seconds=WARM_CACHE_SECONDS,
             )
             if not result.warnings:
                 warmed += 1
         except Exception:  # noqa: BLE001 — 单部番出错不影响其他番
-            logger.warning("预检索 %s（%s）出错", title, source, exc_info=True)
+            logger.warning("预检索 %s（%s）出错", keyword, source, exc_info=True)
     if titles:
         logger.info("预检索完成：%d 部番，%d / %d 次检索成功", len(titles), warmed, len(jobs))

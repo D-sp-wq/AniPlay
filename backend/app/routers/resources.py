@@ -8,12 +8,17 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 
 from app.database import connect
 from app.http_client import get_http_client
-from app.services.resource_warmup import cached_search
+from app.services.resource_warmup import DEEP_LIMIT, cached_search
 from app.services.sources import ResourceSearchResponse
-from app.services.subject_matching import apply_match, get_match_info, usable_count
+from app.services.subject_matching import (
+    apply_match,
+    get_match_info,
+    merge_responses,
+    usable_count,
+    wide_keyword,
+)
 
-# 新的一季会把旧季的资源挤到后面：过滤后剩得太少时，再往更早的资源里找
-DEEP_LIMIT = 500
+# 新的一季会把旧季的资源挤到后面：过滤后剩得太少时，再往更早的资源里找（最多 DEEP_LIMIT 条）
 DEEP_RETURN_LIMIT = 200
 
 router = APIRouter(prefix="/api/resources", tags=["resources"])
@@ -42,8 +47,15 @@ async def search(
     if bangumi_id is None or not title.strip():
         return await search_job
 
-    result, info = await asyncio.gather(
-        search_job, get_match_info(request.app, client, bangumi_id, title.strip())
+    jobs = [search_job]
+    # 用户自己换了关键词时只搜用户写的
+    wide = wide_keyword(keyword) if keyword == title.strip() else None
+    if wide:
+        jobs.append(cached_search(
+            request.app, client, keyword=wide, source=source, limit=DEEP_LIMIT, refresh=refresh
+        ))
+    info, result, *more = await asyncio.gather(
+        get_match_info(request.app, client, bangumi_id, title.strip()), *jobs
     )
     db = await connect(request.app.state.settings.db_path)
     try:
@@ -58,6 +70,10 @@ async def search(
         return result
     season = int(sub["season"]) if sub else info.season
     convert = not (sub and sub["episode_offset"])
+    if more and info.offset and convert:
+        matched = apply_match(merge_responses(result, more[0]), info, season=season)
+        matched.items = matched.items[:DEEP_RETURN_LIMIT]
+        return matched
     matched = apply_match(result, info, season=season, convert_episodes=convert)
     if len(result.items) < limit or usable_count(matched.items, season) >= limit // 2:
         return matched

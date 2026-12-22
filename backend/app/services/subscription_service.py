@@ -27,10 +27,11 @@ from app.services.download_service import (
     push_download,
 )
 from app.services.downloaders import DownloaderError, TorrentRejected
+from app.services.resource_warmup import DEEP_LIMIT
 from app.services.settings_store import read_app_settings
 from app.services.sources import search_resources
 from app.services.sources.base import ResourceItem
-from app.services.subject_matching import apply_match, get_match_info
+from app.services.subject_matching import apply_match, get_match_info, merge_responses, wide_keyword
 from app.services.subscription_rules import (
     Rules,
     episode_key,
@@ -167,28 +168,37 @@ async def _poll_locked(app: Any, sub_id: int) -> PollOutcome:
     if not sub["enabled"]:
         return changed
 
+    # 片名带“第二赛段”之类后缀时，用去掉后缀的片名多搜一次（用户自己写了别的关键词就只搜那个）
+    wide = wide_keyword(title) if keyword == title and not rules.episode_offset else None
+
     # 1. 检索（不占着数据库连接）
-    try:
-        response = await asyncio.wait_for(
-            search_resources(
-                app.state.http_client,
-                keyword=keyword,
-                source=source if source in ("mikan", "dmhy") else "all",
-                limit=SEARCH_LIMIT,
-            ),
-            timeout=SEARCH_TIMEOUT_SECONDS,
+    def search(word: str, limit: int) -> Any:
+        return search_resources(
+            app.state.http_client,
+            keyword=word,
+            source=source if source in ("mikan", "dmhy") else "all",
+            limit=limit,
         )
+
+    try:
+        jobs = [search(keyword, SEARCH_LIMIT)]
+        if wide:
+            jobs.append(search(wide, DEEP_LIMIT if first_run else SEARCH_LIMIT))
+        response, *more = await asyncio.wait_for(asyncio.gather(*jobs), timeout=SEARCH_TIMEOUT_SECONDS)
     except asyncio.TimeoutError:
         return await _fail(app, sub_id, sub["revision"], "检索超时，下次再试")
     except Exception as exc:  # 单个订阅出任何错都不能影响服务
         logger.warning("订阅 %s 检索失败：%s", title, exc)
         return await _fail(app, sub_id, sub["revision"], f"检索失败：{exc.__class__.__name__}")
 
-    if not response.items and response.warnings:
+    if not response.items and response.warnings and not (more and more[0].items):
         return await _fail(app, sub_id, sub["revision"], "资源站暂时连不上：" + "；".join(response.warnings))
 
     # 去掉同系列别的作品的资源；用户没填集数偏移时，按 Bangumi 的编号自动换算成本季集数
     info = await get_match_info(app, app.state.http_client, bangumi_id, title)
+    # 没有编号差就分不清短片名搜到的是哪一部分，不能用来自动下载
+    if more and info is not None and info.offset:
+        response = merge_responses(response, more[0])
     found = len(response.items)
     response = apply_match(response, info, season=season, convert_episodes=not rules.episode_offset)
     candidates = filter_items(response.items, rules)

@@ -145,10 +145,51 @@ def test_first_season_does_not_show_later_seasons_continuous_numbers():
     assert episodes(apply_match(response(*titles), airing)) == ["59", "24"]
 
 
-def test_title_that_names_this_entry_is_kept():
+def test_mislabelled_number_past_the_last_episode_is_hidden():
     info = MatchInfo(title="飙马野郎 第一赛段", base_title="飙马野郎", total=1, has_sequel=True)
     result = apply_match(response("[甲] 飙马野郎 第一赛段 - 02 [1080p]", "[乙] 飙马野郎 - 02 [1080p]"), info)
-    assert [i.parsed.subgroup for i in result.items] == ["甲"]
+    assert result.items == []
+
+
+SBR = MatchInfo(title="飙马野郎 JOJO的奇妙冒险 第二&第三赛段", base_title="飙马野郎 JOJO的奇妙冒险", offset=1, total=11)
+
+
+@pytest.mark.parametrize("title, expected", [
+    (SBR.title, SBR.base_title),
+    ("药屋少女的呢喃 第三季", None),  # “第三季”去掉会混进别的季
+    ("药屋少女的呢喃", None),
+    ("某番 剧场版", None),
+])
+def test_wide_keyword_only_drops_unusual_suffixes(title, expected):
+    assert subject_matching.wide_keyword(title) == expected
+
+
+@pytest.mark.parametrize("offset, query, expected", [
+    (1, SBR.title, ["08", "01", "11"]),
+    (0, SBR.title, ["09"]),  # 没有编号差，分不清是哪一部分的
+    (1, "飙马野郎 简体", ["08"]),  # 用户自己换了关键词
+])
+def test_search_also_finds_releases_without_the_suffix(app, monkeypatch, offset, query, expected):
+    async def fake_search(*_args, keyword, **_kwargs):
+        full = "[沸班亚马制作组] 飙马野郎 JOJO的奇妙冒险 第二&第三赛段 - 09 [1080p]"
+        if keyword != SBR.base_title:
+            return response(full)
+        return response(
+            full,
+            "[沸班亚马制作组] 飙马野郎 JOJO的奇妙冒险 第一赛段 - 02 [2160p]",
+            "[桜都字幕组] 飙马野郎 JOJO的奇妙冒险 / Steel Ball Run [12][1080P]",
+            "[桜都字幕组] 飙马野郎 JOJO的奇妙冒险 / Steel Ball Run [01][1080P]",  # 第一赛段的
+        )
+
+    async def fake_info(*_args):
+        return SBR.model_copy(update={"offset": offset})
+
+    monkeypatch.setattr(resources_router, "cached_search", fake_search)
+    monkeypatch.setattr(resources_router, "get_match_info", fake_info)
+    result = app.state.test_client.get("/api/resources/search", params={
+        "q": query, "bangumi_id": 639938, "title": SBR.title,
+    }).json()
+    assert [i["parsed"]["episode"] for i in result["items"]] == expected
 
 
 def test_older_season_searches_deeper_when_new_season_fills_the_results(app, monkeypatch):

@@ -97,6 +97,30 @@ def base_title(title: str) -> str:
     return " ".join(words)
 
 
+def wide_keyword(title: str) -> str | None:
+    """片名带“第二&第三赛段”这类少见的后缀时，返回去掉后缀的片名，用来多搜一次。
+
+    很多字幕组的标题不写这种后缀，只搜完整片名会漏掉它们。“第三季”几乎都会写，
+    去掉反而会混进别的季，所以不算。搜到的结果要有编号差（offset）才能分清是哪一部分的。
+    """
+    base = base_title(title)
+    suffix = title.split()[len(base.split()):]
+    if not suffix or parse_season(title) or not all(word.startswith("第") for word in suffix):
+        return None
+    return base if len(normalize(base)) >= 2 else None
+
+
+def merge_responses(first: ResourceSearchResponse, second: ResourceSearchResponse) -> ResourceSearchResponse:
+    """合并两次检索，同一个种子只留一条。返回新对象，不改动缓存里的原结果。"""
+    seen = {i.info_hash for i in first.items if i.info_hash}
+    return first.model_copy(update={
+        "items": [*first.items, *(i for i in second.items if not i.info_hash or i.info_hash not in seen)],
+        "warnings": list(dict.fromkeys([*first.warnings, *second.warnings])),
+        "subgroups": sorted({*first.subgroups, *second.subgroups}),
+        "resolutions": list(dict.fromkeys([*first.resolutions, *second.resolutions])),
+    })
+
+
 def _names(raw: dict[str, Any]) -> list[str]:
     """条目的全部名字：中文名、原名、别名。"""
     names = [raw.get("name_cn"), raw.get("name")]
@@ -263,16 +287,14 @@ def _drop_sequel_episodes(items: list[ResourceItem], info: MatchInfo, season: in
     if not info.has_sequel or not info.total:
         return items
     last = info.offset + info.total
-    full = normalize(info.title)
-    named = full != normalize(info.base_title)
 
     def belongs(item: ResourceItem) -> bool:
         parsed = item.parsed
         if (episode_number(parsed.episode) or 0) <= last:
             return True
-        if parsed.season_explicit:
-            return parsed.season != season  # 别的季由页面和追番规则去筛
-        return named and contains(normalize(item.title), full)  # 标题写明了就是这一部
+        # 别的季由页面和追番规则去筛。标题写着这一部、编号却超出的也不留：
+        # “第一赛段 - 02”其实是第二赛段的第 1 集（第一赛段只有 1 集），字幕组写错了
+        return parsed.season_explicit and parsed.season != season
 
     return [i for i in items if belongs(i)]
 

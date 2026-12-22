@@ -530,3 +530,18 @@ def test_auto_tracking_converts_numbers_and_skips_other_works(env, monkeypatch):
     assert check(env, sub_id)["downloaded"] == ["第 02 集"]
     [task] = tasks(env)
     assert task["episode"] == "02" and task["season"] == 3
+
+
+@pytest.mark.parametrize("offset, downloaded", [(1, ["第 11 集"]), (0, [])])
+def test_auto_tracking_also_finds_releases_without_the_suffix(env, monkeypatch, offset, downloaded):
+    """很多字幕组不写“第二&第三赛段”；分不清是哪一部分时宁可不下载。"""
+    from app.services.subject_matching import MatchInfo
+
+    title = "某番 第二&第三赛段"
+
+    async def info(*_args):
+        return MatchInfo(title=title, base_title="某番", offset=offset, total=11)
+
+    monkeypatch.setattr(subscription_service, "get_match_info", info)
+    env.sources.results["某番"] = [make_item("甲", 12, "2"), make_item("甲", 11, "1")]
+    assert check(env, subscribe(env, title=title, max_episode=11))["downloaded"] == downloaded
