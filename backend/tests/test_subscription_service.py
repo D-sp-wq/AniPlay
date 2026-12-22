@@ -511,3 +511,22 @@ def test_pause_between_pushes_then_resume(env):
     assert env.client.patch(f"/api/subscriptions/{sid}", json={"enabled":True}).status_code == 200
     check(env, sid)
     assert env.qb.added == [magnet("1"), magnet("2"), magnet("3")]
+
+
+def test_auto_tracking_converts_numbers_and_skips_other_works(env, monkeypatch):
+    """《药屋》第三季的 49 是本季第 1 集；同系列别的作品不能被自动下载。"""
+    from app.services.subject_matching import MatchInfo
+
+    async def info(*_args):
+        return MatchInfo(title="某番 第三季", base_title="某番", season=3, offset=48, total=12, other_works=["外传篇"])
+
+    monkeypatch.setattr(subscription_service, "get_match_info", info)
+    env.sources.results["某番 第三季"] = [
+        make_item("乙", 52, "3", name="某番 外传篇 第三季"),
+        make_item("甲", 50, "2", name="某番 第三季"),
+        make_item("甲", 49, "1", name="某番 第三季"),
+    ]
+    sub_id = subscribe(env, title="某番 第三季", season=3, max_episode=12)
+    assert check(env, sub_id)["downloaded"] == ["第 02 集"]
+    [task] = tasks(env)
+    assert task["episode"] == "02" and task["season"] == 3

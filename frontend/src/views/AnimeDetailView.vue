@@ -111,6 +111,7 @@ const resourceLoading = ref(false)
 const resourceError = ref('')
 const resourceWarnings = ref([])
 const resources = ref([])
+const hiddenOtherWorks = ref(0) // 搜到了、但属于同系列别的作品，没有显示的条数
 const pendingSources = ref([]) // 还在查的资源站（已经有结果显示时，提示"正在从 Mikan 补充…"）
 
 // 每次加载详情加一；旧请求回来时如果已经换了番，就不再改界面
@@ -135,11 +136,15 @@ async function runResourceSearch({ refresh = false } = {}) {
   const q = resourceQuery.value.trim()
   if (!q) return
   const seq = ++resourceSearchSeq
-  const memoKey = `resources:${resourceSource.value}:${q}`
+  const bangumiId = detail.value?.id || preview.value?.id || null
+  const title = detail.value?.title || preview.value?.title || ''
+  // 手动填的集数偏移会影响后端怎么换算集数，所以也算进来
+  const memoKey = `resources:${bangumiId}:${subscription.value?.episode_offset || 0}:${resourceSource.value}:${q}`
   const cached = peek(memoKey)
   if (!refresh && cached && !isOlderThan(cached, RESOURCE_MEMO_MS)) {
     resources.value = cached.value.items
     resourceWarnings.value = cached.value.warnings || []
+    hiddenOtherWorks.value = cached.value.hidden || 0
     resourceError.value = ''
     resourceLoading.value = false
     pendingSources.value = []
@@ -153,14 +158,16 @@ async function runResourceSearch({ refresh = false } = {}) {
   resourceLoading.value = true
   resourceError.value = ''
   resourceWarnings.value = []
+  hiddenOtherWorks.value = 0
   pendingSources.value = [...sources]
 
   await Promise.all(
     sources.map(async (source) => {
       try {
-        const res = await searchResources(q, { source, limit: PER_SOURCE_LIMIT, refresh })
+        const res = await searchResources(q, { source, limit: PER_SOURCE_LIMIT, refresh, bangumiId, title })
         if (seq !== resourceSearchSeq) return
         found[source] = res.items
+        hiddenOtherWorks.value += res.hidden_other_works || 0
         warnings.push(...(res.warnings || []))
       } catch (e) {
         if (seq === resourceSearchSeq) failures.push(`${SOURCE_LABELS[source] || source}：${e.message}`)
@@ -183,7 +190,7 @@ async function runResourceSearch({ refresh = false } = {}) {
     return
   }
   if (!failures.length && !warnings.length) {
-    remember(memoKey, { items: resources.value, warnings: [] })
+    remember(memoKey, { items: resources.value, warnings: [], hidden: hiddenOtherWorks.value })
   }
 }
 
@@ -229,6 +236,7 @@ async function loadDetail(id, { refresh = false } = {}) {
     rulesTitle = ''
     resourceError.value = ''
     resourceWarnings.value = []
+    hiddenOtherWorks.value = 0
     resourceSearchSeq++ // 上一部番还没回来的检索结果作废
     resourceLoading.value = false
     pendingSources.value = []
@@ -306,6 +314,8 @@ async function toggleSubscription() {
       if (subject !== detail.value?.id) return
       subscription.value = created
       showRules.value = false
+      // 手动填了集数偏移：集数改按它换算，重新取一次资源
+      if (created.episode_offset) runResourceSearch()
       subMessage.value = '已加入追番列表，正在检查资源…'
       // 马上检查一次：符合规则的最新一集会自动开始下载，之后每集自动下载
       try {
@@ -527,7 +537,7 @@ watch(
                   />
                 </label>
                 <label class="space-y-1">
-                  <span class="text-slate-500 dark:text-slate-400">集数偏移（续作的资源用连续编号时填，如前作 28 集就填 28；一般留 0）</span>
+                  <span class="text-slate-500 dark:text-slate-400">集数偏移（一般留 0，会按 Bangumi 的编号自动换算；换算不对时才填，如前作 28 集就填 28）</span>
                   <input
                     v-model.number="subRules.episode_offset"
                     type="number"
@@ -672,6 +682,10 @@ watch(
         >
           <span class="inline-block size-3 animate-spin rounded-full border-2 border-slate-300 border-t-indigo-500" />
           正在从 {{ pendingSources.map((s) => SOURCE_LABELS[s] || s).join('、') }} 补充更多资源…
+        </p>
+
+        <p v-if="hiddenOtherWorks" class="text-xs text-slate-500 dark:text-slate-400">
+          搜到的资源里有 {{ hiddenOtherWorks }} 条是同系列其他作品的，没有显示
         </p>
 
         <p v-if="!subscriptionReady" class="text-sm text-slate-500">{{ subMessage || '正在核对订阅与季度…' }}</p>

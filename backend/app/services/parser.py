@@ -66,6 +66,8 @@ _EPISODE_PATTERNS: list[re.Pattern[str]] = [
     # 常见标准格式：- 05 / - 05v2 / [05] / [05v2]
     re.compile(r"(?:^|\s)-\s*(\d{1,3}(?:\.\d)?(?:v\d)?)\s*(?=[\[\(（\s]|$)", re.IGNORECASE),
     re.compile(r"[\[【](\d{1,3}(?:\.\d)?(?:v\d)?)(?:\s*(?:END|Fin|完))?[\]】]", re.IGNORECASE),
+    # [12(60)]：本季第 12 集，括号里是从第一季算起的总集数
+    re.compile(r"[\[【](\d{1,3})\s*[(（]\d{1,3}[)）][\]】]"),
     re.compile(r"\bEP?(\d{1,3}(?:\.\d)?(?:v\d)?)\b", re.IGNORECASE),
     re.compile(r"第\s*(\d{1,3}(?:\.\d)?)\s*[话集話]"),
 ]
@@ -105,7 +107,7 @@ def _chinese_to_int(text: str) -> int | None:
     return tens_value * 10 + ones_value
 
 
-def _parse_season(text: str) -> int | None:
+def parse_season(text: str) -> int | None:
     """标题里明确写了第几季就返回，没写返回 None（调用方决定怎么看待“没写”）。"""
     match = _SEASON_RE.search(text)
     if not match:
@@ -154,7 +156,7 @@ def parse_title(raw_title: str) -> ParsedTitle:
     resolution = _match_first(_RESOLUTION_PATTERNS, cleaned)
     codec = _match_first(_CODEC_PATTERNS, cleaned)
     subtitle = _match_first(_SUBTITLE_PATTERNS, cleaned)
-    explicit_season = _parse_season(cleaned)
+    explicit_season = parse_season(cleaned)
     is_collection = bool(_COLLECTION_RE.search(cleaned))
     episode = _parse_episode(cleaned, is_collection)
     title = _extract_clean_title(cleaned, subgroup)

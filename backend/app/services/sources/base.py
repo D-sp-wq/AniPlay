@@ -36,6 +36,7 @@ class ResourceSearchResponse(BaseModel):
     warnings: list[str] = []
     subgroups: list[str] = []
     resolutions: list[str] = []
+    hidden_other_works: int = 0  # 因为属于同系列的别的作品而没显示的条数
 
 
 def normalize_info_hash(value: str | None) -> str | None:

@@ -55,8 +55,10 @@ export function getAnimeDetail(id, { refresh = false } = {}) {
 }
 
 // 检索 Mikan / DMHY 资源。后端会把结果缓存几分钟；refresh 为 true 时跳过缓存重新查
-export function searchResources(q, { source = 'all', limit = 40, refresh = false } = {}) {
+export function searchResources(q, { source = 'all', limit = 40, refresh = false, bangumiId = null, title = '' } = {}) {
   const params = { q, source, limit }
+  // 告诉后端是哪部番：去掉同系列别的作品，并把连续编号换算成本季集数
+  if (bangumiId && title) Object.assign(params, { bangumi_id: bangumiId, title })
   if (refresh) params.refresh = 'true'
   return apiGet('/api/resources/search', params)
 }

@@ -30,6 +30,7 @@ from app.services.downloaders import DownloaderError, TorrentRejected
 from app.services.settings_store import read_app_settings
 from app.services.sources import search_resources
 from app.services.sources.base import ResourceItem
+from app.services.subject_matching import apply_match, get_match_info
 from app.services.subscription_rules import (
     Rules,
     episode_key,
@@ -186,6 +187,10 @@ async def _poll_locked(app: Any, sub_id: int) -> PollOutcome:
     if not response.items and response.warnings:
         return await _fail(app, sub_id, sub["revision"], "资源站暂时连不上：" + "；".join(response.warnings))
 
+    # 去掉同系列别的作品的资源；用户没填集数偏移时，按 Bangumi 的编号自动换算成本季集数
+    info = await get_match_info(app, app.state.http_client, bangumi_id, title)
+    found = len(response.items)
+    response = apply_match(response, info, season=season, convert_episodes=not rules.episode_offset)
     candidates = filter_items(response.items, rules)
 
     db = await connect(db_path)
@@ -282,7 +287,7 @@ async def _poll_locked(app: Any, sub_id: int) -> PollOutcome:
                 subscription_id=sub_id, bangumi_id=bangumi_id,
             )
 
-        parts = [f"检索到 {len(response.items)} 条，符合规则 {len(candidates)} 条"]
+        parts = [f"检索到 {found} 条，符合规则 {len(candidates)} 条"]
         if downloaded:
             labels = "、".join(_episode_label(i, rules) for i in downloaded)
             parts.append(f"已推送下载：{labels}")
@@ -326,7 +331,7 @@ async def _poll_locked(app: Any, sub_id: int) -> PollOutcome:
             status="error" if push_error else "ok",
             message="，".join(parts),
             downloaded=[_episode_label(i, rules) for i in downloaded],
-            found=len(response.items),
+            found=found,
             matched=len(candidates),
         )
         # 至少有一条资源符合规则，才算建立好了“已有集数”的基线；

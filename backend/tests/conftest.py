@@ -1,8 +1,10 @@
 import os
 
+import httpx
 import pytest
 
 from app.config import get_settings
+from app.services import subject_matching
 
 
 @pytest.fixture(autouse=True)
@@ -15,5 +17,11 @@ def _isolate_env(monkeypatch):
     # 测试里不启动后台定时任务，需要时由用例直接调用整理函数
     monkeypatch.setenv("ANIPLAY_SCHEDULER_ENABLED", "false")
     get_settings.cache_clear()
+
+    # 测试不访问 Bangumi；需要比对资料的用例自己换掉这个函数
+    async def offline(*_args):
+        raise httpx.ConnectError("offline")
+
+    monkeypatch.setattr(subject_matching, "_fetch_info", offline)
     yield
     get_settings.cache_clear()
