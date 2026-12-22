@@ -44,6 +44,11 @@ export function getCalendar({ refresh = false } = {}) {
   return apiGet('/api/calendar', refresh ? { refresh: 'true' } : {})
 }
 
+// 某一季开播的番剧（每页 20 部）。month 是 1 / 4 / 7 / 10；sort 是 heat / score；kind 是 all / tv / web / movie
+export function getSeason({ year, month, sort = 'heat', kind = 'all', offset = 0 }) {
+  return apiGet('/api/calendar/season', { year, month, sort, kind, offset })
+}
+
 // 按关键词搜索番剧
 export function searchAnime(q, { limit = 20, offset = 0 } = {}) {
   return apiGet('/api/anime/search', { q, limit, offset })

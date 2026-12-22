@@ -103,6 +103,7 @@ class AnimeSummary(BaseModel):
     score: float | None
     rank: int | None
     watching: int
+    collected: int = 0  # Bangumi 上「看过」的人数
     summary: str
     url: str
 
@@ -389,6 +390,7 @@ def _extract_subject_common(raw: dict[str, Any]) -> dict[str, Any]:
         "score": score,
         "rank": rank,
         "watching": int(collection.get("doing") or 0),
+        "collected": int(collection.get("collect") or 0),
         "url": _https(raw.get("url")) or f"https://bgm.tv/subject/{subject_id}",
     }
 
@@ -454,11 +456,23 @@ async def search_anime(
     client: httpx.AsyncClient, keyword: str, limit: int = 20, offset: int = 0
 ) -> SearchResponse:
     """按关键词搜索动画条目（Bangumi v0 search API，type=2 仅搜动画）。"""
+    return await post_search(
+        client, {"keyword": keyword, "filter": {"type": [2]}}, limit=limit, offset=offset
+    )
+
+
+async def post_search(
+    client: httpx.AsyncClient,
+    body: dict[str, Any],
+    limit: int,
+    offset: int,
+    timeout: float | None = None,
+) -> SearchResponse:
+    """请求 Bangumi 搜索接口。timeout 不填时用共享客户端的默认超时；错误统一转成 BangumiError。"""
+    extra = {} if timeout is None else {"timeout": timeout}
     try:
         response = await client.post(
-            SEARCH_URL,
-            params={"limit": limit, "offset": offset},
-            json={"keyword": keyword, "filter": {"type": [2]}},
+            SEARCH_URL, params={"limit": limit, "offset": offset}, json=body, **extra
         )
         response.raise_for_status()
         raw = response.json()

@@ -12,6 +12,16 @@ const props = defineProps({
     type: String,
     default: '',
   },
+  // 往季列表里显示“看过”的人数（早就播完的番，“在看”没什么意义）
+  showCollected: {
+    type: Boolean,
+    default: false,
+  },
+})
+
+const audience = computed(() => {
+  if (props.showCollected) return `${(props.anime.collected || 0).toLocaleString()} 看过`
+  return props.anime.watching > 0 ? `${props.anime.watching.toLocaleString()} 在看` : '待播'
 })
 
 // 顺带把标题和封面交给详情页（放在浏览器历史记录里），详情页数据到之前就能先显示出来
@@ -83,7 +93,7 @@ watch(
       </h2>
 
       <div class="flex items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400">
-        <span>{{ anime.watching > 0 ? `${anime.watching.toLocaleString()} 在看` : '待播' }}</span>
+        <span>{{ audience }}</span>
         <span v-if="anime.air_date" class="shrink-0">{{ anime.air_date }}</span>
       </div>
     </div>

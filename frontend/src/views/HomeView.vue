@@ -1,13 +1,41 @@
-<!-- 首页：本季每周新番日历，支持按星期切换、搜索筛选、按热度/评分排序，点卡片进入详情页 -->
+<!-- 首页：本季每周新番日历（也可切到以前的季度，见 SeasonBrowser），支持按星期切换、搜索筛选、按热度/评分排序，点卡片进入详情页 -->
 <script setup>
 // 名字给 App.vue 里的 KeepAlive 用（离开后保留页面）；打包后不会自动带上文件名，所以要写明
 defineOptions({ name: 'HomeView' })
 
-import { computed, onActivated, onMounted, ref } from 'vue'
+import { computed, onActivated, onMounted, ref, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 
 import { getCalendar } from '../api'
 import AnimeCard from '../components/AnimeCard.vue'
+import SeasonBrowser from '../components/SeasonBrowser.vue'
+import SeasonPicker from '../components/SeasonPicker.vue'
 import { isOlderThan, peek, remember } from '../utils/memo'
+import { currentSeason, parsePastSeason, seasonKey } from '../utils/seasons'
+
+const route = useRoute()
+const router = useRouter()
+
+// 正在看的以前的季度，写在网址里（/#/?season=2024-07），刷新和返回都不会丢；null 表示本季日历
+const pastSeason = ref(null)
+const shownSeason = computed(() => pastSeason.value || currentSeason())
+
+watch(
+  () => route.query.season,
+  (text) => {
+    // 首页离开后是保留着的，去别的页面时网址变了也不要跳回本季
+    if (route.name === 'home') pastSeason.value = parsePastSeason(text)
+  },
+  { immediate: true },
+)
+
+function changeSeason(season) {
+  const key = seasonKey(season)
+  const query = parsePastSeason(key) ? { season: key } : {}
+  // 第一次离开本季时留一条历史，按“返回”能回来；之后连续翻季度不堆历史
+  if (pastSeason.value) router.replace({ path: '/', query })
+  else router.push({ path: '/', query })
+}
 
 const CALENDAR_MEMO = 'calendar'
 const QUIET_REFRESH_AFTER_MS = 10 * 60 * 1000 // 回到首页时，数据超过 10 分钟才悄悄刷新
@@ -192,17 +220,18 @@ const updatedAtLabel = computed(() => {
   <div class="space-y-5">
     <!-- 顶部标题与刷新栏 -->
     <div class="flex flex-wrap items-center justify-between gap-3">
-      <div class="flex items-center gap-2.5">
-        <h1 class="text-xl font-bold tracking-tight">新番日历</h1>
+      <div class="flex flex-wrap items-center gap-2.5">
+        <h1 class="text-xl font-bold tracking-tight">{{ pastSeason ? '往季番剧' : '新番日历' }}</h1>
         <span
-          v-if="calendarData"
+          v-if="calendarData && !pastSeason"
           class="rounded-full bg-slate-200/80 px-2.5 py-0.5 text-xs font-medium text-slate-700 dark:bg-slate-800 dark:text-slate-300"
         >
           本季共 {{ totalCount }} 部
         </span>
+        <SeasonPicker :season="shownSeason" @change="changeSeason" />
       </div>
 
-      <div class="flex items-center gap-3 text-xs text-slate-500 dark:text-slate-400">
+      <div v-if="!pastSeason" class="flex items-center gap-3 text-xs text-slate-500 dark:text-slate-400">
         <span v-if="updatedAtLabel" :title="`数据获取时间：${updatedAtFull}`">
           更新于 {{ updatedAtLabel }}
         </span>
@@ -218,206 +247,211 @@ const updatedAtLabel = computed(() => {
       </div>
     </div>
 
-    <!-- 降级提示条（Bangumi 暂时不可达，展示旧缓存） -->
-    <div
-      v-if="calendarData?.stale"
-      class="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-200 bg-amber-50 px-4 py-2.5 text-xs text-amber-800 dark:border-amber-900/60 dark:bg-amber-950/40 dark:text-amber-300"
-    >
-      <span>Bangumi 暂时无法连接，当前显示本地缓存数据。</span>
-      <button
-        type="button"
-        :disabled="refreshing"
-        class="font-medium underline underline-offset-2 hover:opacity-80 disabled:opacity-50"
-        @click="loadCalendar({ refresh: true })"
-      >
-        重新刷新
-      </button>
-    </div>
+    <SeasonBrowser v-if="pastSeason" :season="pastSeason" />
 
-    <!-- 手动刷新失败提示（保留当前已加载数据） -->
-    <div
-      v-if="refreshError"
-      class="flex items-center justify-between gap-2 rounded-xl border border-rose-200 bg-rose-50 px-4 py-2.5 text-xs text-rose-700 dark:border-rose-900/60 dark:bg-rose-950/40 dark:text-rose-300"
-    >
-      <span>刷新失败：{{ refreshError }}</span>
-      <button
-        type="button"
-        class="shrink-0 font-medium hover:opacity-75"
-        aria-label="关闭提示"
-        @click="refreshError = ''"
+    <!-- 本季日历（看往季时整块不显示） -->
+    <template v-else>
+      <!-- 降级提示条（Bangumi 暂时不可达，展示旧缓存） -->
+      <div
+        v-if="calendarData?.stale"
+        class="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-200 bg-amber-50 px-4 py-2.5 text-xs text-amber-800 dark:border-amber-900/60 dark:bg-amber-950/40 dark:text-amber-300"
       >
-        ✕
-      </button>
-    </div>
-
-    <!-- 星期切换 Tab + 筛选与排序栏 -->
-    <div v-if="calendarData" class="flex flex-col gap-3 xl:flex-row xl:items-center xl:justify-between">
-      <div class="flex min-w-0 gap-1.5 overflow-x-auto pb-1" role="tablist" aria-label="星期切换">
+        <span>Bangumi 暂时无法连接，当前显示本地缓存数据。</span>
         <button
-          v-for="tab in tabs"
-          :key="tab.key"
           type="button"
-          role="tab"
-          :aria-selected="selectedTab === tab.key"
-          class="inline-flex shrink-0 items-center gap-1.5 rounded-lg px-3 py-1.5 text-sm transition"
-          :class="
-            selectedTab === tab.key
-              ? 'bg-indigo-600 font-medium text-white shadow-xs'
-              : 'border border-slate-200 bg-white text-slate-600 hover:bg-slate-100 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800'
-          "
-          @click="selectedTab = tab.key"
+          :disabled="refreshing"
+          class="font-medium underline underline-offset-2 hover:opacity-80 disabled:opacity-50"
+          @click="loadCalendar({ refresh: true })"
         >
-          <span>{{ tab.label }}</span>
-          <span
-            v-if="tab.isToday"
-            class="rounded px-1 text-[10px] font-semibold"
-            :class="
-              selectedTab === tab.key
-                ? 'bg-white/20 text-white'
-                : 'bg-indigo-50 text-indigo-600 dark:bg-indigo-950 dark:text-indigo-300'
-            "
-          >
-            今
-          </span>
-          <span
-            class="text-xs"
-            :class="
-              selectedTab === tab.key
-                ? 'text-indigo-100'
-                : 'text-slate-400 dark:text-slate-500'
-            "
-          >
-            {{ tab.count }}
-          </span>
+          重新刷新
         </button>
       </div>
 
-      <div class="flex shrink-0 flex-wrap items-center gap-2.5">
-        <div class="relative min-w-0 flex-1 sm:w-56 sm:flex-none">
-          <input
-            v-model="searchQuery"
-            type="text"
-            placeholder="筛选番剧名称…"
-            class="w-full rounded-lg border border-slate-200 bg-white py-1.5 pr-8 pl-3 text-sm text-slate-900 placeholder:text-slate-400 focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/20 focus:outline-none dark:border-slate-800 dark:bg-slate-900 dark:text-slate-100 dark:placeholder:text-slate-500"
-          />
-          <button
-            v-if="searchQuery"
-            type="button"
-            aria-label="清空筛选"
-            class="absolute top-1/2 right-2 -translate-y-1/2 rounded p-0.5 text-xs text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
-            @click="searchQuery = ''"
-          >
-            ✕
-          </button>
-        </div>
-
-        <div
-          class="inline-flex shrink-0 rounded-lg border border-slate-200 bg-white p-0.5 dark:border-slate-800 dark:bg-slate-900"
-          role="group"
-          aria-label="排序方式"
-        >
-          <button
-            type="button"
-            class="rounded-md px-2.5 py-1 text-xs font-medium transition"
-            :class="
-              sortBy === 'watching'
-                ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900'
-                : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100'
-            "
-            @click="sortBy = 'watching'"
-          >
-            按热度
-          </button>
-          <button
-            type="button"
-            class="rounded-md px-2.5 py-1 text-xs font-medium transition"
-            :class="
-              sortBy === 'score'
-                ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900'
-                : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100'
-            "
-            @click="sortBy = 'score'"
-          >
-            按评分
-          </button>
-        </div>
-      </div>
-    </div>
-
-    <!-- 首次加载骨架屏 -->
-    <div
-      v-if="loading && !calendarData"
-      class="grid grid-cols-2 gap-3 sm:grid-cols-3 sm:gap-4 md:grid-cols-4 lg:grid-cols-5"
-    >
+      <!-- 手动刷新失败提示（保留当前已加载数据） -->
       <div
-        v-for="n in 10"
-        :key="n"
-        class="overflow-hidden rounded-xl border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900"
+        v-if="refreshError"
+        class="flex items-center justify-between gap-2 rounded-xl border border-rose-200 bg-rose-50 px-4 py-2.5 text-xs text-rose-700 dark:border-rose-900/60 dark:bg-rose-950/40 dark:text-rose-300"
       >
-        <div class="aspect-[3/4] animate-pulse bg-slate-200 dark:bg-slate-800" />
-        <div class="space-y-2 p-2.5">
-          <div class="h-4 w-4/5 animate-pulse rounded bg-slate-200 dark:bg-slate-800" />
-          <div class="h-3 w-1/2 animate-pulse rounded bg-slate-200 dark:bg-slate-800" />
+        <span>刷新失败：{{ refreshError }}</span>
+        <button
+          type="button"
+          class="shrink-0 font-medium hover:opacity-75"
+          aria-label="关闭提示"
+          @click="refreshError = ''"
+        >
+          ✕
+        </button>
+      </div>
+
+      <!-- 星期切换 Tab + 筛选与排序栏 -->
+      <div v-if="calendarData" class="flex flex-col gap-3 xl:flex-row xl:items-center xl:justify-between">
+        <div class="flex min-w-0 gap-1.5 overflow-x-auto pb-1" role="tablist" aria-label="星期切换">
+          <button
+            v-for="tab in tabs"
+            :key="tab.key"
+            type="button"
+            role="tab"
+            :aria-selected="selectedTab === tab.key"
+            class="inline-flex shrink-0 items-center gap-1.5 rounded-lg px-3 py-1.5 text-sm transition"
+            :class="
+              selectedTab === tab.key
+                ? 'bg-indigo-600 font-medium text-white shadow-xs'
+                : 'border border-slate-200 bg-white text-slate-600 hover:bg-slate-100 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800'
+            "
+            @click="selectedTab = tab.key"
+          >
+            <span>{{ tab.label }}</span>
+            <span
+              v-if="tab.isToday"
+              class="rounded px-1 text-[10px] font-semibold"
+              :class="
+                selectedTab === tab.key
+                  ? 'bg-white/20 text-white'
+                  : 'bg-indigo-50 text-indigo-600 dark:bg-indigo-950 dark:text-indigo-300'
+              "
+            >
+              今
+            </span>
+            <span
+              class="text-xs"
+              :class="
+                selectedTab === tab.key
+                  ? 'text-indigo-100'
+                  : 'text-slate-400 dark:text-slate-500'
+              "
+            >
+              {{ tab.count }}
+            </span>
+          </button>
+        </div>
+
+        <div class="flex shrink-0 flex-wrap items-center gap-2.5">
+          <div class="relative min-w-0 flex-1 sm:w-56 sm:flex-none">
+            <input
+              v-model="searchQuery"
+              type="text"
+              placeholder="筛选番剧名称…"
+              class="w-full rounded-lg border border-slate-200 bg-white py-1.5 pr-8 pl-3 text-sm text-slate-900 placeholder:text-slate-400 focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/20 focus:outline-none dark:border-slate-800 dark:bg-slate-900 dark:text-slate-100 dark:placeholder:text-slate-500"
+            />
+            <button
+              v-if="searchQuery"
+              type="button"
+              aria-label="清空筛选"
+              class="absolute top-1/2 right-2 -translate-y-1/2 rounded p-0.5 text-xs text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
+              @click="searchQuery = ''"
+            >
+              ✕
+            </button>
+          </div>
+
+          <div
+            class="inline-flex shrink-0 rounded-lg border border-slate-200 bg-white p-0.5 dark:border-slate-800 dark:bg-slate-900"
+            role="group"
+            aria-label="排序方式"
+          >
+            <button
+              type="button"
+              class="rounded-md px-2.5 py-1 text-xs font-medium transition"
+              :class="
+                sortBy === 'watching'
+                  ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900'
+                  : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100'
+              "
+              @click="sortBy = 'watching'"
+            >
+              按热度
+            </button>
+            <button
+              type="button"
+              class="rounded-md px-2.5 py-1 text-xs font-medium transition"
+              :class="
+                sortBy === 'score'
+                  ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900'
+                  : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100'
+              "
+              @click="sortBy = 'score'"
+            >
+              按评分
+            </button>
+          </div>
         </div>
       </div>
-    </div>
 
-    <!-- 首次加载失败 -->
-    <div
-      v-else-if="!loading && error && !calendarData"
-      class="rounded-xl border border-rose-200 bg-white p-8 text-center dark:border-rose-900/60 dark:bg-slate-900"
-    >
-      <p class="text-sm font-medium text-rose-600 dark:text-rose-400">{{ error }}</p>
-      <button
-        type="button"
-        class="mt-4 inline-flex items-center rounded-lg bg-indigo-600 px-4 py-2 text-sm font-medium text-white transition hover:bg-indigo-500"
-        @click="loadCalendar()"
+      <!-- 首次加载骨架屏 -->
+      <div
+        v-if="loading && !calendarData"
+        class="grid grid-cols-2 gap-3 sm:grid-cols-3 sm:gap-4 md:grid-cols-4 lg:grid-cols-5"
       >
-        重试
-      </button>
-    </div>
-
-    <!-- 空状态 -->
-    <div
-      v-else-if="calendarData && visibleItems.length === 0"
-      class="rounded-xl border border-slate-200 bg-white p-10 text-center dark:border-slate-800 dark:bg-slate-900"
-    >
-      <template v-if="searchQuery.trim()">
-        <p class="text-sm text-slate-600 dark:text-slate-300">
-          当前分组下没有找到匹配「{{ searchQuery.trim() }}」的番剧
-        </p>
-        <div class="mt-4 flex flex-wrap items-center justify-center gap-2.5">
-          <button
-            v-if="allSearchMatchCount > 0"
-            type="button"
-            class="rounded-lg bg-indigo-600 px-3.5 py-1.5 text-xs font-medium text-white transition hover:bg-indigo-500"
-            @click="selectedTab = 'all'"
-          >
-            在全部中查看（{{ allSearchMatchCount }} 部）
-          </button>
-          <button
-            type="button"
-            class="rounded-lg border border-slate-200 px-3.5 py-1.5 text-xs font-medium text-slate-700 transition hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
-            @click="searchQuery = ''"
-          >
-            清除筛选
-          </button>
+        <div
+          v-for="n in 10"
+          :key="n"
+          class="overflow-hidden rounded-xl border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900"
+        >
+          <div class="aspect-[3/4] animate-pulse bg-slate-200 dark:bg-slate-800" />
+          <div class="space-y-2 p-2.5">
+            <div class="h-4 w-4/5 animate-pulse rounded bg-slate-200 dark:bg-slate-800" />
+            <div class="h-3 w-1/2 animate-pulse rounded bg-slate-200 dark:bg-slate-800" />
+          </div>
         </div>
-      </template>
-      <p v-else class="text-sm text-slate-500 dark:text-slate-400">这一天暂无新番放送</p>
-    </div>
+      </div>
 
-    <!-- 番剧海报卡片网格 -->
-    <div
-      v-else-if="calendarData"
-      class="grid grid-cols-2 gap-3 sm:grid-cols-3 sm:gap-4 md:grid-cols-4 lg:grid-cols-5"
-    >
-      <AnimeCard
-        v-for="anime in visibleItems"
-        :key="anime.id"
-        :anime="anime"
-        :weekday-label="selectedTab === 'all' ? SHORT_WEEKDAYS[anime.weekday] || '' : ''"
-      />
-    </div>
+      <!-- 首次加载失败 -->
+      <div
+        v-else-if="!loading && error && !calendarData"
+        class="rounded-xl border border-rose-200 bg-white p-8 text-center dark:border-rose-900/60 dark:bg-slate-900"
+      >
+        <p class="text-sm font-medium text-rose-600 dark:text-rose-400">{{ error }}</p>
+        <button
+          type="button"
+          class="mt-4 inline-flex items-center rounded-lg bg-indigo-600 px-4 py-2 text-sm font-medium text-white transition hover:bg-indigo-500"
+          @click="loadCalendar()"
+        >
+          重试
+        </button>
+      </div>
+
+      <!-- 空状态 -->
+      <div
+        v-else-if="calendarData && visibleItems.length === 0"
+        class="rounded-xl border border-slate-200 bg-white p-10 text-center dark:border-slate-800 dark:bg-slate-900"
+      >
+        <template v-if="searchQuery.trim()">
+          <p class="text-sm text-slate-600 dark:text-slate-300">
+            当前分组下没有找到匹配「{{ searchQuery.trim() }}」的番剧
+          </p>
+          <div class="mt-4 flex flex-wrap items-center justify-center gap-2.5">
+            <button
+              v-if="allSearchMatchCount > 0"
+              type="button"
+              class="rounded-lg bg-indigo-600 px-3.5 py-1.5 text-xs font-medium text-white transition hover:bg-indigo-500"
+              @click="selectedTab = 'all'"
+            >
+              在全部中查看（{{ allSearchMatchCount }} 部）
+            </button>
+            <button
+              type="button"
+              class="rounded-lg border border-slate-200 px-3.5 py-1.5 text-xs font-medium text-slate-700 transition hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
+              @click="searchQuery = ''"
+            >
+              清除筛选
+            </button>
+          </div>
+        </template>
+        <p v-else class="text-sm text-slate-500 dark:text-slate-400">这一天暂无新番放送</p>
+      </div>
+
+      <!-- 番剧海报卡片网格 -->
+      <div
+        v-else-if="calendarData"
+        class="grid grid-cols-2 gap-3 sm:grid-cols-3 sm:gap-4 md:grid-cols-4 lg:grid-cols-5"
+      >
+        <AnimeCard
+          v-for="anime in visibleItems"
+          :key="anime.id"
+          :anime="anime"
+          :weekday-label="selectedTab === 'all' ? SHORT_WEEKDAYS[anime.weekday] || '' : ''"
+        />
+      </div>
+    </template>
   </div>
 </template>

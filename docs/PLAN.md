@@ -203,6 +203,7 @@ flowchart TD
 - [x] 1.4 搭建 `frontend/` Vue 3 + Vite + Tailwind 骨架（开发时 Vite 代理 `/api` 到后端）
   - Vue 3 + Vite 8 + Tailwind 4（JavaScript，不用 TypeScript，降低上手难度）；路由用 `#` 形式网址（如 `/#/settings`），1.7 托管时后端无需额外配置；接口统一经 `src/api/` 调用；导航栏右侧圆点显示后端连接状态；首页目前是占位页，1.5 替换为日历
 - [x] 1.5 前端每日新番日历页，前后端联调跑通
+  - 2026-12-22 增加往季番剧：首页可切换季度（网址 `/#/?season=2024-07`），接口 `GET /api/calendar/season?year=2024&month=7`，见 `services/seasons.py`。
   - 按星期 Tab 切换（默认今天）+「全部」Tab；支持按热度/评分排序、关键词快速筛选、手动刷新与旧缓存降级提示；点击卡片弹出预览弹窗并支持跳转 Bangumi
 - [x] 1.6 番剧搜索 + 详情页（后端 API + 前端页面）
   - 后端：`GET /api/anime/search`（Bangumi v0 动画搜索）与 `GET /api/anime/{id}`（带 6h 缓存与降级）；前端：搜索页（支持分页）与番剧详情页
