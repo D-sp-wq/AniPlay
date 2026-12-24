@@ -1,6 +1,6 @@
 {
   "name": "aniplay-desktop",
-  "version": "0.1.0",
+  "version": "0.9.0",
   "private": true,
   "description": "AniPlay 跨平台一体化桌面端（Mac / Windows，内置后端与前端）",
   "main": "main.js",
