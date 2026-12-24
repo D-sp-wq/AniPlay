@@ -3,7 +3,7 @@
 // 名字给 App.vue 里的 KeepAlive 用（离开后保留页面）；打包后不会自动带上文件名，所以要写明
 defineOptions({ name: 'HomeView' })
 
-import { computed, onActivated, onMounted, ref, watch } from 'vue'
+import { computed, onActivated, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 
 import { getCalendar } from '../api'
@@ -41,7 +41,7 @@ const CALENDAR_MEMO = 'calendar'
 const QUIET_REFRESH_AFTER_MS = 10 * 60 * 1000 // 回到首页时，数据超过 10 分钟才悄悄刷新
 
 // JS getDay() 返回 0(周日)~6(周六)，转换为后端约定的 1(周一)~7(周日)
-const todayWeekday = new Date().getDay() || 7
+const todayWeekday = ref(new Date().getDay() || 7)
 
 const SHORT_WEEKDAYS = {
   1: '周一',
@@ -59,7 +59,8 @@ const refreshing = ref(false)
 const error = ref('')
 const refreshError = ref('')
 
-const selectedTab = ref(todayWeekday) // 1..7 或 'all'
+const selectedTab = ref(todayWeekday.value) // 1..7 或 'all'
+const userSelectedWeekday = ref(false)
 const sortBy = ref('watching') // 'watching' | 'score'
 const searchQuery = ref('')
 
@@ -96,7 +97,24 @@ async function loadCalendar({ refresh = false, quiet = false } = {}) {
   }
 }
 
+function refreshToday() {
+  const weekday = new Date().getDay() || 7
+  if (weekday === todayWeekday.value) return
+  todayWeekday.value = weekday
+  if (!userSelectedWeekday.value) selectedTab.value = weekday
+}
+
+function selectTab(key) {
+  selectedTab.value = key
+  userSelectedWeekday.value = true
+}
+
+function onVisibilityChange() {
+  if (document.visibilityState === 'visible') refreshToday()
+}
+
 onMounted(() => {
+  document.addEventListener('visibilitychange', onVisibilityChange)
   // 上次看过的日历先显示出来（关掉网页再打开也有），再到后端拿最新的
   const cached = peek(CALENDAR_MEMO, { persist: true })
   if (cached) {
@@ -108,9 +126,10 @@ onMounted(() => {
   }
 })
 
-// 从别的页面返回首页时（页面是保留着的），数据放久了才悄悄刷新一下
+// 从别的页面返回首页时（页面是保留着的），先校正“今天”，数据放久了再悄悄刷新
 let firstActivation = true
 onActivated(() => {
+  refreshToday()
   if (firstActivation) {
     firstActivation = false
     return
@@ -118,6 +137,10 @@ onActivated(() => {
   if (calendarData.value && isOlderThan(peek(CALENDAR_MEMO), QUIET_REFRESH_AFTER_MS)) {
     loadCalendar({ quiet: true })
   }
+})
+
+onBeforeUnmount(() => {
+  document.removeEventListener('visibilitychange', onVisibilityChange)
 })
 
 const totalCount = computed(() => {
@@ -131,7 +154,7 @@ const tabs = computed(() => {
     key: day.weekday,
     label: SHORT_WEEKDAYS[day.weekday] || day.name,
     count: day.items.length,
-    isToday: day.weekday === todayWeekday,
+    isToday: day.weekday === todayWeekday.value,
   }))
   return [
     ...weekdayTabs,
@@ -298,7 +321,7 @@ const updatedAtLabel = computed(() => {
                 ? 'bg-indigo-600 font-medium text-white shadow-xs'
                 : 'border border-slate-200 bg-white text-slate-600 hover:bg-slate-100 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800'
             "
-            @click="selectedTab = tab.key"
+            @click="selectTab(tab.key)"
           >
             <span>{{ tab.label }}</span>
             <span
@@ -424,7 +447,7 @@ const updatedAtLabel = computed(() => {
               v-if="allSearchMatchCount > 0"
               type="button"
               class="rounded-lg bg-indigo-600 px-3.5 py-1.5 text-xs font-medium text-white transition hover:bg-indigo-500"
-              @click="selectedTab = 'all'"
+              @click="selectTab('all')"
             >
               在全部中查看（{{ allSearchMatchCount }} 部）
             </button>
