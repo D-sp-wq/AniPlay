@@ -17,7 +17,7 @@ qBittorrent（homedroid）──────────────────
 
 ## 2. 日常操作
 
-在 Mac 终端里先 `ssh phone` 登录手机的 Debian（或者一步到位：`ssh phone -t sudo aniplay-proxy status`）：
+在 Mac 终端里先 `ssh <phone-ssh>` 登录手机的 Debian（或者一步到位：`ssh <phone-ssh> -t sudo aniplay-proxy status`）：
 
 | 想做的事 | 命令 |
 | :--- | :--- |

@@ -190,7 +190,7 @@ flowchart TD
 - [ ] 1.2 **手机端冒烟测试**（尽早排除风险）：手机上安装 homedroid 与 qBittorrent、Jellyfin、Tailscale 模块，按 1.1 节表格打开建议的设置；装好 Jellyfin 后立即完成首次设置（第一个访问者会成为管理员）。把当前后端以「部署」方式跑起来，验证：
   - Python 依赖在 Alpine arm64 上能直接安装（不需要编译）；
   - 部署配置（已准备好，详见 `docs/deploy-homedroid.md`）：仓库根目录的 `requirements.txt` 引用 `backend/requirements.txt`；运行时选 python，启动命令 `cd backend && exec python -m app.main`；`config.py` 在没有 `ANIPLAY_PORT` 时读取 homedroid 注入的 `PORT`。homedroid 还会注入 `HOST=0.0.0.0`，**AniPlay 故意不读取它**，监听地址仍只认 `ANIPLAY_HOST`（默认 `127.0.0.1`）；
-  - 已确认（2026-12-17，通过 adb）：手机 Android 17 + KernelSU，homedroid 的 Alpine 3.25 提供 Python 3.14；全部 30 个依赖都有 `musllinux` arm64 的 cp314 预编译包，后端测试在 Python 3.14 下全部通过；媒体库目录为默认 `/media`。手机上另有 Debian 13 chroot（`ssh phone`），只作调试工具，AniPlay 运行在 homedroid 部署中；
+  - 已确认（2026-12-17，通过 adb）：手机 Android 17 + KernelSU，homedroid 的 Alpine 3.25 提供 Python 3.14；全部 30 个依赖都有 `musllinux` arm64 的 cp314 预编译包，后端测试在 Python 3.14 下全部通过；媒体库目录为默认 `/media`。手机上另有 Debian 13 chroot（通过 SSH 访问），只作调试工具，AniPlay 运行在 homedroid 部署中；
   - 重新部署后，`/var/lib/aniplay` 里的数据库仍然保留；
   - 部署进程能读写 `/media` 与 `/var/lib/aniplay`，能访问 `http://127.0.0.1:8081` 的 qBittorrent；
   - 在 proot 里测试：通过接口删除 qBittorrent 种子（保留文件）后，把文件从 `/media/Downloads` 移动到 `/media/Anime`，Jellyfin 能正常识别；

@@ -26,6 +26,34 @@ function createDefaultLocalProfile() {
   }
 }
 
+// 校验服务器地址：返回错误说明；地址没问题时返回空字符串。
+// 例如 `192.168.1:8001`（缺了协议、IP 只有三段）会被拦下，避免存进一个永远连不上的档案。
+export function validateServerUrl(url) {
+  const text = normalizeUrl(url)
+  if (!text) return '请填写服务端地址'
+  if (!/^https?:\/\//i.test(text)) {
+    return '地址要以 http:// 或 https:// 开头，例如 http://192.168.1.100:8001'
+  }
+
+  const hostPort = text.replace(/^https?:\/\//i, '').split(/[/?#]/)[0]
+  const host = hostPort.replace(/:\d*$/, '')
+  if (!host) return '地址里缺少主机名或 IP'
+  // 浏览器会把不完整的数字 IP 悄悄补齐，这里手动检查必须是完整的四段 IPv4 且每段在 0~255 之间
+  if (/^[\d.]+$/.test(host)) {
+    const parts = host.split('.')
+    if (parts.length !== 4 || parts.some((p) => !/^\d{1,3}$/.test(p) || Number(p) > 255)) {
+      return 'IP 地址看起来不完整或超出范围，需要 4 段 0~255 的数字，例如 192.168.1.100'
+    }
+  }
+  try {
+    const parsed = new URL(text)
+    if (parsed.port && Number(parsed.port) > 65535) return '端口号不能超过 65535'
+  } catch {
+    return '地址格式不正确'
+  }
+  return ''
+}
+
 export function getProfiles() {
   const fallback = [createDefaultLocalProfile()]
   if (typeof preferenceStore === 'undefined') return fallback

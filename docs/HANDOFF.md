@@ -13,7 +13,7 @@
 - 2026-12-22：`29ab732` 已推送并部署到手机。片名带“第二&第三赛段”这类后缀时，`wide_keyword()` 去掉后缀再搜一次（只在 Bangumi 有编号差 `offset` 时采用），详情页、预检索、自动追番都用它；前端没有改动，Mac 应用不用重装。Bangumi 连不上且没有缓存时不做换算和排除，按原样显示。
 - 2026-12-22：`5ae5bbd` 已部署到手机（数据库版本 9）并换上新前端 `index-BA06DBYN.js`；Mac `/Applications/AniPlay.app` 已换成同一版。手机上查过：药屋第三季显示 1～12，JOJO 1993 页隐藏 587 条其他作品，10 个已整理任务的 `play-info` 和 `stream` 都正常。**未测**：新代码的真实下载与整理、点击后 IINA 是否打开。回退用的备份：手机 `/data/local/tmp/aniplay-before-v9-20261222.db`、`/data/local/tmp/aniplay-frontend-backup-20261222b.tar`；Mac `~/Library/Application Support/aniplay-desktop/backup/AniPlay-old-20261222.zip`（同目录 `AniPlay-running-old.app` 是替换时还开着的旧版，退出旧版后可删）。任务 13（飙马野郎总第 12 集）已按用户要求从 JOJO 1993（38326）移到“第二&第三赛段”（639938）第 11 集，移动前的数据库备份在手机 `/data/local/tmp/aniplay-before-move13-20261222.db`。任务 14（标题误写“第一赛段 - 02”，时长 25 分钟）也已按用户要求移到 639938 第 1 集，备份 `/data/local/tmp/aniplay-before-move14-20261222.db`。
 - 2026-12-22：新增 `backend/app/services/subject_matching.py`（**已推送 `main`（`5ae5bbd`）并部署**）。资源搜索带上 `bangumi_id` + `title` 时，后端用 Bangumi 的 `sort - ep` 得到连续编号差并换算 `parsed.episode`，再用同系列条目名里多出来的字排除别的作品；订阅检查走同一套。用户手动填了“集数偏移”时不自动换算。Bangumi 资料缓存一天（`bangumi:match:v2:*`），取不到就原样返回。手机上任务 13（《飙马野郎》第 12 集）仍归在 1993 年版《JOJO的奇妙冒险》下，未改动。
-- 2026-12-22：`codex/acceptance-31` 的 31 项修复已合并到 `claude/loving-liskov-300447`，**已推送 `main`（`5ae5bbd`）并部署**。合并取舍：播放用那边的 `/api/downloads/{id}/play-info` + `/stream`（删掉 `routers/media.py`）；详情页保留两个资源站分开查和缓存；桌面端保留"有 `serverUrl` 就直接打开手机网页"，偏好存储按这台服务的地址放行。已用手机备份库的副本试过 6 → 9 版升级，任务、订阅、追番记录全部不变，8 个已下载视频都能对上。部署顺序：先备份手机数据库，推送并等后端更新到位，**再**换前端（新前端的播放依赖新后端）；桌面包也要重打。主文件夹 `<repo-root>` 里未提交的改动与 `3fc9691` 相同（`docs/TODO.md` 除外），已包含在合并里，没有动它。
+- 2026-12-22：`codex/acceptance-31` 的 31 项修复已合并到 `claude/loving-liskov-300447`，**已推送 `main`（`5ae5bbd`）并部署**。合并取舍：播放用那边的 `/api/downloads/{id}/play-info` + `/stream`（删掉 `routers/media.py`）；详情页保留两个资源站分开查和缓存；桌面端保留"有 `serverUrl` 就直接打开手机网页"，偏好存储按这台服务的地址放行。已用手机备份库的副本试过 6 → 9 版升级，任务、订阅、追番记录全部不变，8 个已下载视频都能对上。部署顺序：先备份手机数据库，推送并等后端更新到位，**再**换前端（新前端的播放依赖新后端）；桌面包也要重打。主文件夹 `<项目根目录>` 里未提交的改动与 `3fc9691` 相同（`docs/TODO.md` 除外），已包含在合并里，没有动它。
 - 2026-12-21：详情页 Mikan 和动漫花园分开检索、先到先显示（Mikan 本身要 5～15 秒）；检索缓存改存数据库并"先给旧结果再后台更新"；已下载的集在检索失败时也显示格子。已推送 `main`（`481d996`）并部署到手机，实测约 1 秒出集数、再次检索 0.1 秒。Mac 桌面版 2026-12-22 已换成本分支的包（之前是 `codex/acceptance-31` 打的，调用手机上不存在的接口），在 App 里点「用 IINA 播放」实测成功；旧版备份在 `~/Library/Application Support/aniplay-desktop/backup/AniPlay-old-20261219.zip`。手机 Wi-Fi 省电用 `iw dev wlan0 set power_save off` 关掉后几分钟内会自己打开，所以装了常驻脚本 `/data/adb/service.d/wifi-no-powersave.sh`（用户同意；开机自启，每分钟检查一次，发现打开就关掉），延迟中位数约 9 毫秒；撤销：删掉该文件并重启手机。
 - 2026-12-20：界面提速（返回秒回原位、数据先显示后刷新、资源预检索、gzip 与长期缓存，见 `CHANGELOG.md`）连同上一轮的「我的库 / 活动页 / 搜索弹窗」已推送 `main`（用户同意）；前端已手动装到手机（旧前端备份 `/data/local/tmp/aniplay-frontend-backup-20261220.tar`）。手机实测：从详情页返回首页 50 毫秒内回到原滚动位置、不发请求；预检索过的番打开详情页资源 97 毫秒到。注意：这次之前入口页没有缓存头，浏览器可能还拿着旧的 `index.html`（测试时就遇到了），在地址后加 `?fresh=1` 或刷新几次即可；新后端已对入口页设 `no-cache`，以后不会再这样。
 - 2026-12-18 晚：所有工作已合并进 `main` 并推送 GitHub（用户明确同意）。homedroid 会在几分钟内从 `main` 自动重新部署，**部署后请在手机上确认**（见第 0 节）。
@@ -25,7 +25,7 @@
 用户因额度快用完，要求暂停并交接。本轮做了什么（详见 `CHANGELOG.md`）：
 
 - **F0 逛番提速**：卡片直接进详情页；海报改用 Bangumi 原图缩放（`services/bangumi.py` 的 `_cover_urls`，缓存键升 `v2`）；详情页不等资源检索；资源检索在接口层缓存 5 分钟（`routers/resources.py`，自动追番不走这层缓存）。
-- **F0b 选集下载**：`frontend/src/components/EpisodePicker.vue` + `frontend/src/utils/episodes.js`（纯函数：按集分组、按偏好打分、人话描述）。偏好存设置表 `pref_subtitle` / `pref_resolution` / `pref_subgroup`。设计预览（用户已确认"先这么写"）：<design-preview>
+- **F0b 选集下载**：`frontend/src/components/EpisodePicker.vue` + `frontend/src/utils/episodes.js`（纯函数：按集分组、按偏好打分、人话描述）。偏好存设置表 `pref_subtitle` / `pref_resolution` / `pref_subgroup`。
 - **修复**：检索结果按 info_hash 去重；"1 B" 占位大小当未知；下载接口磁力链接上限 2000 → 10000（动漫花园磁力链接实测 5120 字符）。
 
 **用户刚做的决定（还没实现，下一个接手的先做）**：
@@ -57,15 +57,15 @@
 
 | 项 | 值 |
 |---|---|
-| 手机 | Android phone，已 root，adb 设备 `<adb-device-id>`，root 命令用 `su -mm -c '...'` |
-| 手机局域网 IP | `192.168.1.100`（Mac 是 `192.168.1.101`），IP 可能变，建议固定或用 Tailscale |
-| AniPlay | `http://192.168.1.100:8001`（监听 `0.0.0.0`，由手机数据目录里的 `.env`（`$A/var/lib/aniplay/.env`）里 `ANIPLAY_HOST=0.0.0.0` 决定） |
+| 手机 | 已 root 安卓手机，adb 设备 `<adb-device-id>`，root 命令用 `su -mm -c '...'` |
+| 手机局域网 IP | `<手机局域网IP>`（例如 `192.168.1.100`），IP 可能变，建议固定或用 Tailscale |
+| AniPlay | `http://<手机局域网IP>:8001`（监听 `0.0.0.0`，由手机数据目录里的 `.env`（`$A/var/lib/aniplay/.env`）里 `ANIPLAY_HOST=0.0.0.0` 决定） |
 | qBittorrent | `:8081`（v5.3.1，**本机免登录**：`bypass_local_auth`，AniPlay 里 qB 密码为空即可） |
 | Jellyfin | `:8096`（v12.3.0） |
 | homedroid 控制台 | `:8800` |
 | Tailscale | 手机设备名 `homedroid`，tailnet 地址 `100.x.x.x`；还没从另一台设备实测过访问 |
 
-手机上没有 `curl`，要测接口就在 Mac 上直接 `curl http://192.168.1.100:8001/...`。
+手机上没有 `curl`，要测接口就在 Mac 上直接 `curl http://<手机局域网IP>:8001/...`。
 
 ### 3.2 手机上的目录（Alpine 根 `A=/data/data/dev.homedroid/files/alpine`）
 
@@ -73,7 +73,7 @@
 - 数据库与数据：`$A/var/lib/aniplay/aniplay.db`；备份：`…/backups/`；日志：`…/logs/aniplay.log`
 - 媒体：`$A/media/Anime`（媒体库）、`$A/media/Downloads`（下载目录）
 - homedroid 日志：`/data/data/dev.homedroid/files/logs/`（`deploy-aniplay.log`、`qbittorrent.log` 等）
-- 进程以用户 `<homedroid-uid>` 运行，装完文件要 `chown -R <homedroid-uid>:<homedroid-uid>`
+- 进程以 homedroid 应用用户运行，装完文件要 `chown -R <homedroid-uid>:<homedroid-uid>`
 - 手机上没有 `sqlite3`，要改库用 `chroot $A /usr/bin/python3 -c "..."`
 - 手机上的回滚备份在 `/data/local/tmp/`：`aniplay-backend-backup3..9.tar`（9 是最新一次部署前的代码）、`aniplay.db.backup7`（本轮部署前的数据库）、`qBittorrent.conf.backup`、`deploys.json.backup`
 
@@ -93,12 +93,12 @@ adb push $S/backend-app.tar /data/local/tmp/ ; adb push $S/frontend-dist.tar /da
 A=/data/data/dev.homedroid/files/alpine
 adb shell "su -mm -c 'cd $A/srv/aniplay/backend && tar -cf /data/local/tmp/aniplay-backend-backupN.tar app && rm -rf app && tar -xf /data/local/tmp/backend-app.tar && find app -name \"._*\" -delete; rm -rf $A/var/lib/aniplay/frontend && mkdir -p $A/var/lib/aniplay/frontend && tar -xf /data/local/tmp/frontend-dist.tar -C $A/var/lib/aniplay/frontend && chown -R <homedroid-uid>:<homedroid-uid> app $A/var/lib/aniplay && kill \$(pgrep -f \"[p]ython -m app.main\")'"
 # 等约 25 秒，homedroid 会自动重新拉起进程
-curl http://192.168.1.100:8001/api/health      # 应返回 schema_version 6
+curl http://<手机局域网IP>:8001/api/health      # 应返回最新 schema_version
 ```
 
 只改前端时可以跳过后端那几步。
 
-**adb 连不上手机时的备用路线**（2026-12-20 实际用过）：Mac 上 `ssh phone-root` 进 Debian 调试环境（root），再用 `nsenter -t 1 -m -- /system/bin/sh -c "..."` 进入安卓本身的文件系统，等同于 `adb shell su -mm -c`。传文件可以 `cat 文件 | ssh phone-root 'cat > /sdcard/x.tar && nsenter -t 1 -m -- /system/bin/sh -c "cp /sdcard/x.tar /data/local/tmp/ ..."'`（Debian 里看得到 `/sdcard`，看不到 `/data/data`）。Mac 的 SSH 密钥有口令，需要用户先解锁过。
+**adb 连不上手机时的备用路线**（2026-12-20 实际用过）：Mac 上 `ssh <phone-ssh-root>` 进 Debian 调试环境（root），再用 `nsenter -t 1 -m -- /system/bin/sh -c "..."` 进入安卓本身的文件系统，等同于 `adb shell su -mm -c`。传文件可以 `cat 文件 | ssh <phone-ssh-root> 'cat > /sdcard/x.tar && nsenter -t 1 -m -- /system/bin/sh -c "cp /sdcard/x.tar /data/local/tmp/ ..."'`（Debian 里看得到 `/sdcard`，看不到 `/data/data`）。Mac 的 SSH 密钥有口令，需要用户先解锁过。
 
 注意：
 
@@ -144,7 +144,7 @@ APScheduler 定时 ──┘      ▼  │
 
 ### 4.3 桌面端（`desktop/`，Electron）
 
-- 读 `~/Library/Application Support/aniplay-desktop/config.json` 的 `serverUrl`（已写成 `http://192.168.1.100:8001`）。有 `serverUrl` 时不启动内置后端，直接 `loadURL` 手机网页，连不上时显示等待页每 3 秒重试。
+- 读 `~/Library/Application Support/aniplay-desktop/config.json` 的 `serverUrl`（例如 `http://<手机局域网IP>:8001`）。有 `serverUrl` 时不启动内置后端，直接 `loadURL` 手机网页，连不上时显示等待页每 3 秒重试。
 - `package.json` 的 `build.mac.extendInfo` 声明了 `NSLocalNetworkUsageDescription`（否则 macOS 会拦局域网访问）。重新打包后需 `codesign --force --deep -s -` 做 ad-hoc 签名。
 - 因为页面来自手机，**前端改动只需重新部署手机上的 `frontend/`，桌面端不用重装**。
 - 构建：`cd desktop && npm run build:frontend && uv run --directory ../backend --with-requirements requirements-dev.txt python build_server.py && npx electron-builder --mac`。
@@ -201,7 +201,7 @@ APScheduler 定时 ──┘      ▼  │
 ### 6.3 手机运维（`docs/TODO.md` A 组；要等用户有空配合再做，不要主动开始）
 
 - **A1** 再重启两次，确认 `/media` 挂载数不增长。
-- **A2** Mac Finder 挂 `smb://192.168.1.100` 的单个 `Media` 盘。
+- **A2** Mac Finder 挂 `smb://<手机局域网IP>/Nest` 的单个共享盘。
 - **A3** Tailscale：从另一台设备在外网实测访问；决定对外访问方式；**对外前先设置口令**（见 4.4）。Tailscale 的 `.ts.net` 域名已在 Host 白名单里。
 - **A4** 更换 Samba 密码且不写进仓库。
 - Jellyfin 管理员密码目前是之前重置的临时密码，需要用户自己改掉。
@@ -227,15 +227,15 @@ APScheduler 定时 ──┘      ▼  │
 - 整理依赖 AniPlay 与 qB **共享同一个文件系统路径**（homedroid 里是这样）；若 qB 将来换到别的机器，需要加路径映射。
 - 手机上 proot 没有真正的硬链接，代码里不要用；跨文件系统移动靠"复制校验后删除"。
 - `feedparser` 在线程里解析；DNS 污染可能让资源站解析成怪地址，所以 SSRF 防护**故意不做 DNS 解析**，只检查地址字面量和常见内网写法。
-- 想看界面效果用内置浏览器打开 `http://192.168.1.100:8001/#/`；改 `window.fetch` 可以模拟各种后端状态（状态条就是这样验证的）。
+- 想看界面效果用内置浏览器打开 `http://<手机局域网IP>:8001/#/`；改 `window.fetch` 可以模拟各种后端状态（状态条就是这样验证的）。
 
 ## 8. 验证命令
 
 ```bash
-cd backend && uv run --with-requirements requirements-dev.txt pytest -q    # 应为 298 passed
+cd backend && uv run --with-requirements requirements-dev.txt pytest -q
 cd frontend && npm run build                                                # 应无报错
-curl http://192.168.1.100:8001/api/health                                    # schema_version 6
-curl http://192.168.1.100:8001/api/status                                    # qB/Jellyfin/磁盘/备份
+curl http://<手机局域网IP>:8001/api/health
+curl http://<手机局域网IP>:8001/api/status                                    # qB/Jellyfin/磁盘/备份
 ```
 
 - 含中文的 Python 脚本要用 `PYTHONUTF8=1 python3 -I -` 并指定 `encoding='utf-8'`；macOS 的 `sed -i` 需要 `-i ''`。

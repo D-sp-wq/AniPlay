@@ -8,10 +8,10 @@
 
 - [ ] A1 Samba 启动脚本开机稳定（2026-12-18 16:16 重启后实测：挂载 1 层、三个文件夹可见、smbd 自启；还差"再重启 2 次不增长"）
   - 验收：手机重启并解锁后 2 分钟内，`/proc/mounts` 里 `homedroid-media` 不超过 2 行；`ls` 挂载点能看到 `Anime`、`Downloads`、`Photos`；`smbd` 在运行；连续重启 2 次挂载数不增长。
-- [ ] A2 Mac Finder 能挂 `smb://192.168.1.100` 的单个 `Media` 盘
-  - 验收：Finder 里只出现一个 `Media`；能看到三个文件夹；能在 `Photos` 里新建并删除一个文件。
+- [x] A2 Mac Finder 能挂局域网 SMB 的单个 `Nest` 盘（2026-12-19 完成：实际共享名为 `Nest`，三个文件夹可见，`Photos` 新建/删除测试通过，已配置自动挂载）
+  - 验收：Finder 里只出现一个 `Nest`；能看到三个文件夹；能在 `Photos` 里新建并删除一个文件。
 - [ ] A3 Tailscale 登录并拿到 `100.x` 地址
-  - 验收：Tailscale 管理页能看到手机在线；iPad 或 iPhone 在外网（关 Wi-Fi）能打开 `http://100.x.x.x:8001/api/health` 和 Jellyfin。2026-12-18 实测：`tailscaled` 在跑但状态为 Logged out，已于 2026-12-18 重新授权，手机 tailnet 地址 100.x.x.x（设备名 homedroid）。还差：从另一台设备实测访问，且 AniPlay 现在只监听 127.0.0.1，需要决定对外方式（见下）。CLI 路径：`/data/data/dev.homedroid/files/bin/tailscale --socket=/data/data/dev.homedroid/files/tailscale/tailscaled.sock status`。
+  - 验收：Tailscale 管理页能看到手机在线；iPad 或 iPhone 在外网（关 Wi-Fi）能打开 `http://100.x.x.x:8001/api/health` 和 Jellyfin。2026-12-18 实测：`tailscaled` 在跑但状态为 Logged out，已于 2026-12-18 重新授权，拿到 tailnet `100.x.x.x` 地址（设备名 homedroid）。还差：从另一台设备实测访问，且 AniPlay 现在只监听 127.0.0.1，需要决定对外方式（见下）。CLI 路径：`/data/data/dev.homedroid/files/bin/tailscale --socket=/data/data/dev.homedroid/files/tailscale/tailscaled.sock status`。
 - [ ] A4 更换 Samba 密码，且密码不写进仓库
   - 验收：`git grep` 仓库里搜不到旧密码；旧密码登录失败，新密码登录成功。
 
@@ -47,7 +47,7 @@
 
 - [ ] F00 资源站只留 Mikan（用户 2026-12-18 晚决定，先一句话确认理解再做；步骤见 `docs/HANDOFF.md` 第 0 节）
 - [x] F0 逛番流畅度（2026-12-18 完成；后端 301 项测试全过，前端构建通过，浏览器实测）：点卡片直接进详情页（去掉预览弹窗）；海报改用 Bangumi 原图缩放（卡片 400 宽、详情 800 宽，缓存键升 v2）；详情页拿到番剧信息就显示，先用卡片带来的封面和标题顶上，资源检索在后台加载；资源检索结果缓存 5 分钟（只在接口层，自动追番不受影响；同一番第二次打开 5.2 秒 → 5 毫秒），手动点"搜索资源"会跳过缓存
-- [x] F0b 选集下载改版（2026-12-18 完成；后端 305 项测试全过，前端构建通过，浏览器实测）。设计预览：<design-preview>
+- [x] F0b 选集下载改版（2026-12-18 完成；后端 305 项测试全过，前端构建通过，浏览器实测）
   - 详情页按集显示格子（已下载/下载中/出错/可下载/还没有资源），默认选中最新一集；每集按偏好推荐一个版本，一点就下；"补齐 N 集"；其他版本用人话描述，原始标题收起；合集和认不出集数的资源放在折叠区；换关键词搜索也收进折叠区
   - 偏好存后端设置（`pref_subtitle` / `pref_resolution` / `pref_subgroup`），iPad 和电脑共用
   - 顺带修复：检索结果按 info_hash 去重；RSS 里"1 B"之类的占位大小当作未知；下载接口的磁力链接长度上限从 2000 放宽到 10000（动漫花园的磁力链接带大量 tracker，实测 5120 字符，之前约一半动漫花园资源点下载会报错）

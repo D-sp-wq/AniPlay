@@ -20,6 +20,7 @@ import {
   getActiveProfileId,
   getProfiles,
   setActiveProfile,
+  validateServerUrl,
 } from '../utils/profiles'
 import PasscodeSettings from '../components/PasscodeSettings.vue'
 import { PLAYER_OPTIONS, getPlayerPreference, setPlayerPreference } from '../utils/player'
@@ -125,6 +126,13 @@ async function testServerConnection() {
 }
 
 async function saveServerSettings() {
+  // 留空表示用默认地址，不需要校验
+  const urlError = serverUrlInput.value.trim() ? validateServerUrl(serverUrlInput.value) : ''
+  if (urlError) {
+    serverTestResult.value = { ok: false, message: urlError }
+    serverSaved.value = false
+    return
+  }
   setServerUrl(serverUrlInput.value)
   serverSaved.value = true
   window.dispatchEvent(new Event('aniplay:server-url-changed'))
@@ -263,8 +271,9 @@ function handleAddProfile() {
     addProfileError.value = '请填写档案名称'
     return
   }
-  if (!url) {
-    addProfileError.value = '请填写服务端地址'
+  const urlError = validateServerUrl(url)
+  if (urlError) {
+    addProfileError.value = urlError
     return
   }
   addProfileError.value = ''

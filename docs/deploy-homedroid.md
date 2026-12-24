@@ -148,7 +148,7 @@ INFO:     Uvicorn running on http://127.0.0.1:8001 (Press CTRL+C to quit)
 3. 里面有三个文件夹：`Anime`（番剧库）、`Downloads`（下载目录）、`Photos`（照片）。它们就是手机上 homedroid 的 `/media`，和 qBittorrent、Jellyfin 看到的是同一个目录。
 4. 只能在同一 Wi-Fi 下连；在外面需要先在手机上登录 Tailscale。
 
-不想用 Finder 时，也可以用 `scp -O 文件 phone-root:/mnt/homedroid-media/Downloads/`（手机上没有 rsync，必须加 `-O`）。
+不想用 Finder 时，也可以用 `scp -O 文件 <phone-ssh-root>:/mnt/homedroid-media/Downloads/`（手机上没有 rsync，必须加 `-O`）。
 
 ### 手机上的相关文件（都在 root 下）
 
@@ -166,7 +166,7 @@ INFO:     Uvicorn running on http://127.0.0.1:8001 (Press CTRL+C to quit)
 - **已修复（2026-12-18）**：`debian.sh` 改成查 `/proc/mounts`，反复调用不再叠层；`debian-samba.sh` 现在会检查 `smbd` 是否看得到 `Downloads`，看不到就重启，并改用「目录里有没有内容」判断是否已挂载。原脚本留有 `.bak` 备份。
 - **临时恢复办法**（共享又变空时）：
   ```bash
-  ssh phone-root 'pkill -x smbd; sleep 2; smbd -D'
+  ssh <phone-ssh-root> 'pkill -x smbd; sleep 2; smbd -D'
   ```
 - **清理旧的叠层**：已经叠起来的挂载不影响使用，也不会再增长，重启手机即可清掉。
 - **另一个 -43 来源**：复制 iCloud 里「仅在线、未下载」的文件，Finder 也会报同样的 -43，与手机无关。先在 Finder 里右键选「立即下载」再复制。

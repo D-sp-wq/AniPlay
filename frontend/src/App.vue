@@ -5,6 +5,7 @@ import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { isDesktopApp } from './api/client'
 import AuthModal from './components/AuthModal.vue'
 import BackendStatus from './components/BackendStatus.vue'
+import LocalFallbackBanner from './components/LocalFallbackBanner.vue'
 import OnboardingModal from './components/OnboardingModal.vue'
 import SearchModal from './components/SearchModal.vue'
 import StatusBanner from './components/StatusBanner.vue'
@@ -192,6 +193,7 @@ const themeIcons = {
       </div>
     </header>
 
+    <LocalFallbackBanner />
     <StatusBanner />
 
     <main class="mx-auto max-w-6xl px-4 py-6">
